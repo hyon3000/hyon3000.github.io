@@ -19,3 +19,6 @@ assets/
 /web/
 # the T-Rex sprites must be committed (the page breaks without them)
 !dino/assets/
+
+# separate repo (github.com/hyon3000/hmpweb), served by its own Pages at /hmpweb
+/hmpweb/
