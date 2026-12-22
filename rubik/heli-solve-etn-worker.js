@@ -4,6 +4,7 @@
 //  * pose model (heli-solve-edge.js, heli-solve-fisher-data.js / heli-solve-pose-*.js) - fisher, windmill, clover 8, curvy 9.
 // The model is built with the bond rule switched off (every turn is an allowed lattice turn); jumbled states (70.53 degree turns) are undone first on the real engine.
 self.window = self;
+try { importScripts('heli-solve-kern-wasm.js', 'heli-solve-kern.js'); } catch (e) { /* the JS bond test */ }
 importScripts('engine.js', 'puzzles.js', 'heli-core.js', 'heli-solve-star-core.js', 'heli-solve-etn-data.js', 'heli-solve-edge.js', 'heli-solve-fisher-data.js', 'heli-solve-tc-core.js', 'heli-solve-fi.js');
 (function () {
   'use strict';

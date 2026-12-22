@@ -75,6 +75,14 @@
     };
     return p;
   }
+  // Firefox gives up on ICE a few seconds after the guest has made its answer, long before a person has carried the reply code to the host.
+  // Adding an unreachable candidate (documentation address) now and then keeps the guest checking until the host's checks arrive.
+  function keepChecking(p) {
+    var n = 0, t = root.setInterval(function () {
+      if (pc !== p || link || n >= 300) { root.clearInterval(t); return; }
+      p.addIceCandidate({ candidate: 'candidate:9 1 UDP 1 192.0.2.1 ' + (9000 + n++) + ' typ host', sdpMLineIndex: 0 }).catch(function () {});
+    }, 2000);
+  }
   function opened(ch, host) {
     if (link) return;
     chan = ch;
@@ -107,10 +115,11 @@
   function startAuto() {
     if (!root.BroadcastChannel || bc) return;
     try { bc = new root.BroadcastChannel(bcName); } catch (e) { bc = null; return; }
+    var prop = '', propT = 0, pending = function () { return Date.now() - propT < 1500; };     // one proposal at a time, or a third window gets 'connected' to nobody
     bc.onmessage = function (e) {
       var m = e.data; if (!m || (m.to && m.to !== myId) || m.from === myId || m.id === myId) return;
-      if (m.t === 'hello') { if (!bcPeer && !link && myId > m.id) { isHost = true; bc.postMessage({ t: 'link', from: myId, to: m.id }); } }     // the larger id proposes and is the host
-      else if (m.t === 'link') { if (!bcPeer && !link) { isHost = false; bc.postMessage({ t: 'ok', from: myId, to: m.from }); connectBC(m.from); } }
+      if (m.t === 'hello') { if (!bcPeer && !link && myId > m.id && (prop === m.id || !pending())) { isHost = true; prop = m.id; propT = Date.now(); bc.postMessage({ t: 'link', from: myId, to: m.id }); } }     // the larger id proposes and is the host
+      else if (m.t === 'link') { if (!bcPeer && !link && !pending()) { isHost = false; bc.postMessage({ t: 'ok', from: myId, to: m.from }); connectBC(m.from); } }
       else if (m.t === 'ok') connectBC(m.from);
       else if (m.t === 'd' && cur && bcPeer === m.from) cur.rx(m.d);
       else if (m.t === 'bye' && cur && bcPeer === m.from) cur.lost();
@@ -153,7 +162,7 @@
         var p = pc = newPc(); p.ondatachannel = function (e) { e.channel.onopen = function () { opened(e.channel, false); }; if (e.channel.readyState === 'open') opened(e.channel, false); };
         mine.value = TX.making;
         return p.setRemoteDescription(d).then(function () { return p.createAnswer(); }).then(function (a) { return p.setLocalDescription(a); }).then(function () { return gathered(p); })
-          .then(function () { return packCode(p.localDescription); }).then(function (c) { mine.value = c; say(TX.reply, true); });
+          .then(function () { return packCode(p.localDescription); }).then(function (c) { mine.value = c; say(TX.reply, true); keepChecking(p); });
       }).catch(function () { say(TX.bad); });
     };
   }

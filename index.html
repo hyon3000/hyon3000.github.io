@@ -480,6 +480,19 @@ function setMenuText(liSelector, label, keyText = "") {
       return { capBlackTotal, capWhiteTotal };
     }
 
+    // Largest 3D board (40x40x40), the same number as in 3dmine.html
+    const MAX_CELLS_3D = 64000;
+    function clampSize3D(cols, rows, depth) {
+      const d = [Math.max(1, cols | 0), Math.max(1, rows | 0), Math.max(1, depth | 0)];
+      if (d[0] * d[1] * d[2] <= MAX_CELLS_3D) return d;
+      let lo = 1, hi = MAX_CELLS_3D;   // cut the long sides to one common length: the largest that fits
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (d.reduce((p, v) => p * Math.min(v, mid), 1) <= MAX_CELLS_3D) lo = mid; else hi = mid - 1;
+      }
+      return d.map(v => Math.min(v, lo));
+    }
+
     // 폼 입력에 실시간 적용: 상호 의존 상한 보정
     function applyFormCaps() {
       const cols = toInt(x.value, 3);
@@ -520,6 +533,7 @@ function setMenuText(liSelector, label, keyText = "") {
       whiteMax = clamp(toInt(whiteMax, 0), 0, 6);
       depth = Math.max(1, toInt(depth, 1));
       depth = is3DTheme() ? depth : 1;
+      if (is3DTheme()) [i, j, depth] = clampSize3D(i, j, depth);
       // 1-1) 지능형 생성 수준 확정 (기본값 0)
       if (aiLevel === null || typeof aiLevel === "undefined") {
         aiLevel = toInt(document.getElementById('ai')?.value, 0);
@@ -539,6 +553,7 @@ function setMenuText(liSelector, label, keyText = "") {
       if (whiteTotal > caps.capWhiteTotal) whiteTotal = caps.capWhiteTotal;
       // 3) 폼 값 반영 + 폼 max 힌트 반영
       x.value = i; y.value = j; m.value = l; t.value = k;
+      if (is3DTheme()) z.value = depth;
       wm.value = whiteMax; wt.value = whiteTotal;
       const aiSel = document.getElementById('ai');
       if (aiSel) aiSel.value = String(aiLevel);
@@ -549,6 +564,7 @@ function setMenuText(liSelector, label, keyText = "") {
 
       /* 보드 생성 (mine.js가 6인자 지원 시 그대로 전달) */
 if (is3DTheme()){
+   minefield.cancel_generation();
    stop2DTimerAndResetUI(); 
     stop2DAutoSolve();
     show3DBoard(true);
@@ -1041,6 +1057,7 @@ __threeD.lastInit = {
                 <option value="2" selected>2: 찍기 차단(느림)</option>
               </select>
             </div>
+            <div id="c-limit3d" style="display:none;"></div>
           </div>
         </form>
       </div>
@@ -1187,6 +1204,8 @@ window.fireConsole = function (id) { var b = document.getElementById(id); if (b)
   <script src="jquery.mswin.js"></script>
   <script src="jquery.mswin.listview.js"></script>
   <script src="jquery.mswin.menu.js"></script>
+  <script src="mine-wasm.js"></script>
+  <script src="mine-engine.js"></script>
   <script src="mine.js"></script>
   <script>
         function isKorean() {
@@ -2002,9 +2021,7 @@ ${spriteSelectors} {
     
     //pressreset 함수는 minefield.reset_board();를 실행
     function pressreset() {
-      if (window.minefield) {
-        minefield.reset_board();
-      }
+      resetBoard(); // 웃는 얼굴 버튼과 같은 처리 (3D 테마면 3D 보드를 새로 시작)
     }
 
     // 키보드 단축키 처리 (F2 + 메뉴 단축키)
@@ -2015,20 +2032,14 @@ ${spriteSelectors} {
         openHelpContents();
         return;
       }
-      // F2 키: 항상 새 게임
-      if (e.key === 'F2') {
+      // F2 = 새 게임, F3 = 자동 풀기, F4 = 힌트. 누르고 있을 때의 자동 반복은 무시하고,
+      // Ctrl/Alt/Meta 조합(Alt+F4 등)은 브라우저에 맡긴다.
+      if (e.key === 'F2' || e.key === 'F3' || e.key === 'F4') {
+        if (e.ctrlKey || e.altKey || e.metaKey) return;
         e.preventDefault();
-        pressreset();
-        return;
-      }
-      if (e.key === 'F3') {
-        e.preventDefault();
-        fireConsole('console-play');
-        return;
-      }
-      if (e.key === 'F4') {
-        e.preventDefault();
-        fireConsole('console-hint');
+        if (e.repeat) return;
+        if (e.key === 'F2') pressreset();
+        else fireConsole(e.key === 'F3' ? 'console-play' : 'console-hint');
         return;
       }
       // 서브메뉴가 열려있는지 확인
@@ -2686,6 +2697,7 @@ function _frontierClosedCells(mf) {
     const mf = window.minefield;
     if (!mf) return;
 
+    if (mf.deferWhileGenerating && mf.deferWhileGenerating(() => window.provide_nopick_hint())) return;
     if (mf.game_status === -1) { alert(_deadMsg()); console.warn('you already dead'); return; }
 
     // A) trace 재생 가능하면: 기존 trace 기반 힌트(현재 로직 유지)
@@ -2799,7 +2811,8 @@ __pushSolveLog(mf, step, true); // ★ 힌트는 1스텝이므로 즉시 1줄 �
     }
   }
   function startOrResume(mf) {
-
+    const btn = document.getElementById('console-play');
+    if (mf.deferWhileGenerating && mf.deferWhileGenerating(() => startOrResume(mf))) return;
     // ★ (변경) trace 강제 체크 제거: trace가 없으면 assist 모드로 동작
     if (mf.game_status === -1) { alert(_deadMsg()); console.warn('you already dead'); return; }
 
@@ -2916,6 +2929,14 @@ if (document.readyState === 'loading') {
         document.getElementById('c-qmark').checked = !!(window.minefield && window.minefield.question);
       } catch (_) { }
 
+      const limit = document.getElementById('c-limit3d');
+      if (limit) {
+        limit.style.display = is3DTheme() ? '' : 'none';
+        limit.textContent = isKorean()
+          ? '3D는 총 64,000칸(40×40×40)까지입니다. 넘으면 긴 변을 줄입니다.'
+          : '3D boards: up to 64,000 cells (40×40×40). Longer sides are shortened to fit.';
+      }
+
       const $w = $('#custom-win');
       if (!$w.data('mswin-window')) $w.window(); // 안전: 최초 1회만
       $w.css({
@@ -2979,6 +3000,7 @@ if (document.readyState === 'loading') {
       wt = Math.max(0, wt | 0);
       ai = Math.max(0, Math.min(2, ai | 0));
 
+      if (is3DTheme()) [i, j, d] = clampSize3D(i, j, d);
       // 상한 보정(캡) — 기존 calcCaps() 재사용
       let caps = calcCaps(i, j, d, l, k, wm);
       if (k > caps.capBlackTotal) k = caps.capBlackTotal;
@@ -3542,11 +3564,6 @@ function ensure3DIframe(){
 
   __threeD.iframe = ifr;
   __threeD.ready = false;
-  ifr.addEventListener('load', () => {
-    // load 시점에도 한번 시도 (ready 이전이면 3D쪽 pendingInit에 들어가게 만들 수도 있음)
-    if (__threeD.lastInit) post3D({ type:'init', payload: __threeD.lastInit });
-    post3D({ type:'sound', enabled: !!(window.minefield && window.minefield.soundEnabled) });
-  });
   return ifr;
 }
 
@@ -3662,6 +3679,7 @@ if (m.type === 'key') {
     altKey: !!m.altKey,
     shiftKey: !!m.shiftKey,
     metaKey: !!m.metaKey,
+    repeat: !!m.repeat,
     bubbles: true
   });
   document.dispatchEvent(ev);
@@ -3669,6 +3687,9 @@ if (m.type === 'key') {
 }
 
   if (m.type === 'ready'){
+    // 3D 쪽은 ready 를 두 번 보낸다(브리지 준비 시, load 시). init 은 iframe 당 한 번만:
+    // 브리지가 아직 준비 전이어도 3D 쪽 pendingInit 에 보관되므로 먼저 온 신호에 보내면 된다.
+    if (__threeD.ready) return;
     __threeD.ready = true;
 
     if (__threeD.lastInit) {
@@ -3677,11 +3698,18 @@ if (m.type === 'key') {
 
     // (선택) 사운드 상태도 3D로 재전송
     post3D({ type:'sound', enabled: !!(window.minefield && window.minefield.soundEnabled) });
+    // 새 iframe 은 기본값(? 표시·컬러 켜짐)으로 시작하므로 현재 설정도 전달 (undefined 는 3D 쪽에서 무시)
+    post3D({ type:'config', usemark: window.minefield?.question, usecolor: window.minefield?.useColor });
 
     return;
   }
 // ✅ 추가: 3D 힌트/스텝 결과를 받아 알림창 띄우기
  // ✅ 수정: 3D 힌트/자동풀기 알림 정책(2D와 동일)
+if (m.type === 'noHint') {
+  __threeD.pendingHintPopup = false;
+  alert(_msg('i18n-no-next', 'i18n-no-next-en'));   // same as the 2D game
+  return;
+}
 if (m.type === 'solverStep') {
   const step = m.step || m.payload;
   if (!step) return;
@@ -3941,15 +3969,6 @@ function syncAIModeUI(){
 
     // 혹시 2D 테마일 때 들어온 메시지는 무시(테마 전환 중 레이스 방지)
     if (typeof is3DTheme === "function" && !is3DTheme()) return;
-
-    if (m.type === "ready") {
-      window.__threeD = window.__threeD || {};
-      window.__threeD.ready = true;
-      if (window.__threeD.lastInit && typeof post3D === "function") {
-        post3D({ type:"init", payload: window.__threeD.lastInit });
-      }
-      return;
-    }
 
     if (m.type === "face") {
       setFaceUI(m.status);

@@ -1,7 +1,8 @@
 // Auto-solve for 2048: the size-independent afterstate value network trained in training/ (net2048.py, train_2048.py).
 // Plays like a human could: one slide per step.  choose(grid) -> 'left' | 'right' | 'up' | 'down' | null
 // grid: R x C array of tile values (0 = empty, else 2^k)
-(function () {
+// chooseAsync(grid, cb): the same move, computed in a worker on big boards so that the page does not freeze.
+(function ai2048(window) {   // named: its source is also the worker's script (window = self there)
   var NE = 17, NP = 4, RS = 0.1, GAMMA = 0.99;
   var M = null;                                   // decoded model
 
@@ -88,8 +89,73 @@
     return out;
   }
 
+  // ---- WebAssembly copy of value() (wasm-src/ai_core.c, built into ai-wasm.js); any failure -> the JS above ----
+  var MAXCELLS = 24 * 24, core;                   // core: undefined = not tried yet, null = use JS
+  function wasmCore() {
+    if (core !== undefined) return core;
+    core = null;
+    try {
+      var bin = atob(window.AI2048_WASM), bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      var ex = new WebAssembly.Instance(new WebAssembly.Module(bytes), { env: { exp: Math.exp } }).exports;
+      var d = decode(), at = ex.init(d.ch, d.L, d.hid, MAXCELLS), w = d.inW;   // inW starts the weight array
+      if (at === -1) return core;
+      var all = new Float32Array(w.buffer);
+      new Float32Array(ex.memory.buffer, at, all.length).set(all);
+      var board = ex.ready();
+      core = { ex: ex, board: board };
+    } catch (err) { core = null; }
+    return core;
+  }
+  function fastValue(e, R, C) {                   // same result as value()
+    var w = R * C <= MAXCELLS ? wasmCore() : null;
+    if (w) try {
+      new Int8Array(w.ex.memory.buffer, w.board, R * C).set(e);
+      return w.ex.value(R, C);
+    } catch (err) { core = null; }
+    return value(e, R, C);
+  }
+
   var NAMES = ['left', 'right', 'up', 'down'];
+  // ---- worker for boards whose choose() would block too long; without one, choose() runs here ----
+  var worker, waiting = {}, seq = 0;              // worker: undefined = not started, null = not usable
+  function workerMain() {
+    self.onmessage = function (ev) {
+      var m = ev.data;
+      if (m.model) { self.AI2048_MODEL = m.model; self.AI2048_WASM = m.wasm; return; }
+      try { self.postMessage({ id: m.id, move: self.AI2048.choose(m.grid) }); }
+      catch (err) { self.postMessage({ id: m.id, failed: true }); }
+    };
+  }
+  function answer(id, move) { var q = waiting[id]; if (!q) return; delete waiting[id]; clearTimeout(q.timer); q.cb(move); }
+  function dropWorker() {
+    if (worker) worker.terminate();
+    worker = null;
+    Object.keys(waiting).forEach(function (id) { answer(id, window.AI2048.choose(waiting[id].grid)); });
+  }
+  function getWorker() {
+    if (worker !== undefined) return worker;
+    worker = null;
+    try {
+      var src = '(' + ai2048 + ')(self);\n(' + workerMain + ')();';
+      worker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+      worker.onmessage = function (ev) { if (ev.data.failed) dropWorker(); else answer(ev.data.id, ev.data.move); };
+      worker.onerror = dropWorker;
+      worker.postMessage({ model: window.AI2048_MODEL, wasm: window.AI2048_WASM });
+    } catch (err) { dropWorker(); }
+    return worker;
+  }
+  function chooseAsync(grid, cb) {                // cb is called at once on small boards
+    var cells = grid.length * grid[0].length;
+    var w = decode() && cells > (wasmCore() ? 256 : 100) ? getWorker() : null;
+    if (!w) { cb(window.AI2048.choose(grid)); return; }
+    var id = ++seq;
+    waiting[id] = { grid: grid, cb: cb, timer: setTimeout(dropWorker, 10000) };
+    try { w.postMessage({ id: id, grid: grid }); } catch (err) { dropWorker(); }
+  }
+
   window.AI2048 = {
+    chooseAsync: chooseAsync,
     ready: function () { return !!window.AI2048_MODEL; },
     choose: function (grid) {
       if (!decode()) return null;
@@ -98,11 +164,11 @@
       var best = -1e30, bd = -1;
       for (var d = 0; d < 4; d++) {
         var s = sim(e, R, C, d); if (!s.moved) continue;
-        var q = s.reward * RS + GAMMA * value(s.b, R, C);
+        var q = s.reward * RS + GAMMA * fastValue(s.b, R, C);
         if (q > best) { best = q; bd = d; }
       }
       return bd < 0 ? null : NAMES[bd];
     },
-    sim: sim, value: value
+    sim: sim, value: value, fastValue: fastValue
   };
-})();
+})(window);

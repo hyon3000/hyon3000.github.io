@@ -40,8 +40,7 @@ R.draw = function (G, dt) {
     ctx.strokeStyle = col; ctx.lineWidth = 1 * U; ctx.stroke();
   }
   for (let a = 0; a < 3; a++) { if (a === 1 && farC[1] === 0) continue; wall(a, farC[a], 'rgba(150,110,255,0.28)', 'rgba(60,20,120,0.18)'); }
-  if (farC[1] !== 0) wall(1, 0, 'rgba(0,240,255,0.35)', 'rgba(0,200,255,0.06)');
-  else { /* floor is a far wall already: tint it */ }
+  wall(1, 0, 'rgba(0,240,255,0.35)', 'rgba(0,200,255,0.06)');   // cyan floor; the loop above skips axis 1 when the floor is the far wall
   const P = sim.player, showP = P && P.alive && G.mode === 'play';
   // drop lines + shadows (heads and orbs) on the floor
   const sq = Math.max(0.18, Math.abs(sP));

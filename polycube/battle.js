@@ -305,7 +305,8 @@
     var cv = own.getElementsByTagName('canvas')[0];
     if (!cv || !B.api || !B.api.slotRect || !cv.width) return;
     var r = B.api.slotRect(cv.width, cv.height), k = own.clientWidth / cv.width;
-    hintEl.style.top = '6px';                                    // top of the window: nothing else is drawn there (the slots / description / controls below stay clear) hintEl.style.fontSize = Math.max(9, Math.floor(r[3] * k * 0.5)) + 'px';
+    hintEl.style.top = '6px';                                    // top of the window: nothing else is drawn there (the slots / description / controls below stay clear)
+    hintEl.style.fontSize = Math.max(9, Math.floor(r[3] * k * 0.5)) + 'px';
     hintEl.innerHTML = HINT;
     hintEl.style.display = B.slots.length >= 1 ? 'block' : 'none';
   }

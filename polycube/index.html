@@ -214,7 +214,8 @@ li.menu_polyothergames ul.menu ul.menu { width: max-content !important; min-widt
   </div>
 </div>
 <script>
-function runMenu(fn) { fn(); return false; }
+function focusGame() { var f = document.getElementById('game'); try { f.focus(); f.contentWindow.focus(); } catch (e) {} }   // arrow keys go to the game, not to the shell
+function runMenu(fn) { fn(); setTimeout(focusGame, 0); return false; }
 $(function() {
   if ($('.menu-bar').length) $('.menu-bar').menubar();
   $('.polycube-window').draggable({ handle: '.title' });
@@ -249,6 +250,7 @@ document.getElementById('game').addEventListener('load', function() {
   try {
     this.contentWindow.document.addEventListener('pointerdown', closeAllMenus);
   } catch(e) {}
+  focusGame();
 });
 window.addEventListener('blur', closeAllMenus);
 
@@ -307,7 +309,7 @@ document.getElementById('game').addEventListener('load', function () {
   postToGame('status');
 });
 window.addEventListener('keydown', function (e) {
-  if (e.key === 'F3' && !e.repeat) { e.preventDefault(); toggleAutoSolve(); }
+  if (e.key === 'F3' && !e.repeat && !e.ctrlKey && !e.altKey && !e.metaKey) { e.preventDefault(); toggleAutoSolve(); }
 });
 refreshAutoSolveMenu();
 var itemsEnabled = true;
@@ -379,12 +381,7 @@ function switchToPolytesseract() {
 function goFullscreen() {
   var iframe = document.getElementById('game');
   if (!iframe) return;
-  var win98 = document.querySelector('.polycube-window');
-  var parent = iframe.parentNode;
-  // Move iframe out of win98 shell to body
-  document.body.appendChild(iframe);
-  win98.style.display = 'none';
-  // Make iframe fullscreen
+  // Make iframe fullscreen (it stays where it is in the page: moving an iframe reloads it and the running game is lost)
   iframe.style.position = 'fixed';
   iframe.style.left = '0';
   iframe.style.top = '0';
@@ -411,13 +408,11 @@ function goFullscreen() {
       iframe.style.border = '';
       iframe.style.background = '';
       document.body.style.overflow = '';
-      // Move iframe back into win98 shell
-      parent.appendChild(iframe);
-      win98.style.display = '';
       document.removeEventListener('fullscreenchange', onFSC);
     }
   }
   document.addEventListener('fullscreenchange', onFSC);
+  iframe.contentWindow.focus();   // the menu click left the keyboard on the shell
 }
 </script>
 <script>

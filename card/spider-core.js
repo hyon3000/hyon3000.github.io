@@ -153,17 +153,26 @@
      Returns the action list of the first winning run, else of the run that removed the most runs. */
   function plan(s, opts) {
     opts = opts || {};
-    var maxRuns = opts.runs || 60, ms = opts.ms || 4000, t0 = Date.now(), bestRun = null, r, R = rng((opts.seed != null ? opts.seed : Math.floor(Math.random() * 4294967296)) >>> 0);
-    for (r = 0; r < maxRuns; r++) {
+    var R = rng((opts.seed != null ? opts.seed : Math.floor(Math.random() * 4294967296)) >>> 0);
+    return planLoop(opts, function (r) {
       var c = clone(s), acts = [], res = autoPlay(c, opts.maxSteps || 900, r === 0 ? 0 : 6 + R() * 30, R, acts);
-      var q = res.found * 1000 - c.down.reduce(function (a, b) { return a + b; }, 0) * 5 - acts.length * 0.01;
-      if (!bestRun || q > bestRun.q) bestRun = { q: q, acts: acts, won: res.won, found: res.found };
+      return { won: res.won, found: res.found, down: c.down.reduce(function (a, b) { return a + b; }, 0), length: acts.length, acts: function () { return acts; } };
+    });
+  }
+  /* the restart loop of plan(), also used by the WASM engine (spider-solver.js, which copies it into a worker: keep it self-contained).
+     run(r) plays restart r and returns {won, found, down, length, acts()}. */
+  function planLoop(opts, run) {
+    var maxRuns = opts.runs || 60, ms = opts.ms || 4000, t0 = Date.now(), bestRun = null, r;
+    for (r = 0; r < maxRuns; r++) {
+      var res = run(r);
+      var q = res.found * 1000 - res.down * 5 - res.length * 0.01;
+      if (!bestRun || q > bestRun.q) bestRun = { q: q, acts: res.acts(), won: res.won, found: res.found };
       if (res.won || (Date.now() - t0 > ms)) break;
     }
     bestRun.runs = r + 1;
     return bestRun;
   }
-  var SP = { rank: rank, suit: suit, newGame: newGame, clone: clone, canTake: canTake, canPut: canPut, move: move, deal: deal, canDeal: canDeal, won: won, runLen: runLen, key: key, candidates: candidates, best: best, hints: hints, autoPlay: autoPlay, plan: plan, checkRun: checkRun, deck: deck };
+  var SP = { rank: rank, suit: suit, newGame: newGame, clone: clone, canTake: canTake, canPut: canPut, move: move, deal: deal, canDeal: canDeal, won: won, runLen: runLen, key: key, candidates: candidates, best: best, hints: hints, autoPlay: autoPlay, plan: plan, planLoop: planLoop, checkRun: checkRun, deck: deck };
   root.SP = SP;
   if (typeof module !== 'undefined' && module.exports) module.exports = SP;
 })(typeof window !== 'undefined' ? window : globalThis);

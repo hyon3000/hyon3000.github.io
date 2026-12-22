@@ -5,8 +5,8 @@
   const N = +new URLSearchParams(location.search).get('n'), NV = isFinite(N) && new URLSearchParams(location.search).get('n') !== null ? N : 1;
   const PN = SQ.pieceCount(NV), LY = SQ.layout(PN), SEC = LY.S, DS = 360 / SEC, QUARTER = LY.quarter, GR = SQ.gran(PN), BIG = Math.max(GR, Math.round(SEC / 4 / GR) * GR);
   const cv = document.getElementById('app'), ctx = cv.getContext('2d');
-  const TX = KO ? { name: '스퀘어-' + (NV < 0 ? '(' + NV + ')' : NV), moves: '이동', time: '시간', best: '최고', solved: '완성!', newRec: '신기록!', again: '새 게임 (F2)', slice: '슬라이스', top: '위층', bottom: '아래층', illegal: '조각이 걸려 있어 슬라이스를 할 수 없습니다', next: '다음 수', hintTxt: '빈 곳을 끌면 시점 회전 · 위/아래 조각을 옆으로 밀면 층 돌리기 · 가운데층을 위아래로 끌면 그쪽 절반 180도 회전', scr: '섞는 중...' }
-    : { name: 'Square-' + (NV < 0 ? '(' + NV + ')' : NV), moves: 'Moves', time: 'Time', best: 'Best', solved: 'SOLVED!', newRec: 'New best!', again: 'New game (F2)', slice: 'Slice', top: 'Top', bottom: 'Bottom', illegal: 'A piece is in the way - the slice is not possible', next: 'Next move', hintTxt: 'Drag empty space to rotate the view · push a top / bottom piece sideways to turn its layer · drag the middle layer up / down to flip that half', scr: 'Scrambling...' };
+  const TX = KO ? { name: '스퀘어-' + (NV < 0 ? '(' + NV + ')' : NV), moves: '이동', time: '시간', best: '최고', solved: '완성!', newRec: '신기록!', again: '새 게임 (F2)', slice: '슬라이스', top: '위층', bottom: '아래층', illegal: '조각이 걸려 있어 슬라이스를 할 수 없습니다', next: '다음 수', hintTxt: '빈 곳을 끌면 시점 회전 · 위/아래 조각을 옆으로 밀면 층 돌리기 · 가운데층을 위아래로 끌면 그쪽 절반 180도 회전', scr: '섞는 중...', wait: '해법 계산 중...' }
+    : { name: 'Square-' + (NV < 0 ? '(' + NV + ')' : NV), moves: 'Moves', time: 'Time', best: 'Best', solved: 'SOLVED!', newRec: 'New best!', again: 'New game (F2)', slice: 'Slice', top: 'Top', bottom: 'Bottom', illegal: 'A piece is in the way - the slice is not possible', next: 'Next move', hintTxt: 'Drag empty space to rotate the view · push a top / bottom piece sideways to turn its layer · drag the middle layer up / down to flip that half', scr: 'Scrambling...', wait: 'Computing solution...' };
   const FACE = ['#d91e18', '#0fa34a', '#ff7f0e', '#1f4fd8'], END = { W: '#f2f2f2', Y: '#ffd400' }, GRAY = '#697386';
   const D = 1, R2 = D * Math.SQRT2, TM = 0.4, TH = 0.8, DEG = Math.PI / 180;
   function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
@@ -63,6 +63,7 @@
   function startMove(mv, src, dur, from) {
     const q0 = G.S.q, qd0 = G.S.qd, A0 = q0 ? -qd0 * Math.PI / 2 : 0;          // (a half jammed at a quarter turn is shown turned by A0)
     if (!SQ.apply(G.S, mv)) { if (src === 'user' || src === 'nota') { say(TX.illegal); if (src === 'nota') G.queue = []; } return false; }
+    G.hintWait = false;
     if (src !== 'scr') { if (mv.t !== 'q') nsFlat(mv, NS); else if (q0 && (mv.dir >= 0 ? 1 : -1) === qd0) nsFlat({ t: 's', h: mv.h | 0 }, NS); NT.raw(nsText(NS)); }
     if (src !== 'scr' && src !== 'undo') { (G.done = G.done || []).push(mv); if (src !== 'redo') G.redo = []; }          // (undo / redo stacks)
     G.anim = { mv: mv, src: src, dir: mv.dir || 1, from: mv.t === 'r' ? from : undefined, t: 0, dur: dur || (mv.t === 's' ? 0.45 : mv.t === 'q' ? 0.3 : 0.16 + 0.015 * Math.abs(mv.s)) };
@@ -111,13 +112,14 @@
       if (G.mode === 'scramble') G.mode = 'play';
       else if (G.mode === 'play') {
         if (G.hint) { G.hint.t += dt; if (G.hint.t >= 0.7) { const h = G.hint; G.hint = null; G.cheated = true; if (G.S.hist.length) startMove(h.mv, 'hint', 0.3); } }
+        else if (!G.auto && G.hintWait) askHint();
         else if (G.auto) { const nm = nextSolveMove(); if (!nm) setAuto(false); else if (nm !== 'wait') { G.cheated = true; if (G.planWant) { G.planWant = false; showPlan(); } if (nm.t === 'r') G.sel = nm.l; if (!G.autoTotal && !G.S.q) { let pl = null; try { const X = extSolver(); pl = X && X.plan ? X.plan(G.S) : null; } catch (e) {} G.autoTotal = pl ? pl.length : G.S.hist.length + 1; } const pc = window.RBNotation.pace(G.autoTotal, dt, nm.t === 's' ? 0.35 : 0.22); startMove(nm, 'auto', pc.dur); for (let b = 0; b < pc.burst; b++) { const n2 = nextSolveMove(); if (!n2) break; if (n2.t === 'r') G.sel = n2.l; startMove(n2, 'auto', 0.001); } } }
       }
     }
   }
   function newGame(opt) {
     opt = opt || {};
-    G.S = SQ.create(PN); G.sel = 0; G.moves = 0; G.time = 0; G.started = false; G.anim = null; G.queue = []; G.hint = null; G.cheated = false; G.newRec = false; G.done = []; G.redo = []; setAuto(false); nsReset();
+    G.S = SQ.create(PN); G.sel = 0; G.moves = 0; G.time = 0; G.started = false; G.anim = null; G.queue = []; G.hint = null; G.hintWait = false; G.cheated = false; G.newRec = false; G.done = []; G.redo = []; setAuto(false); nsReset();
     const cnt = Math.min(200, 16 + Math.round(1.3 * SEC));
     if (!G.autoScr) { G.mode = 'play'; return; }          // no automatic scramble: the player scrambles it; a solved state does not count before the first move
     if (G.animScr && !opt.instant) {
@@ -258,7 +260,7 @@
   }
 
   function layout() { V.dpr = window.devicePixelRatio || 1; V.cw = window.innerWidth; V.ch = window.innerHeight; cv.width = Math.floor(V.cw * V.dpr); cv.height = Math.floor(V.ch * V.dpr); }
-  function txt(s, x, y, size, color, align, bold) { ctx.font = (bold ? 'bold ' : '') + size + 'px system-ui, "Malgun Gothic", sans-serif'; ctx.textAlign = align || 'left'; ctx.textBaseline = 'middle'; ctx.fillStyle = color; ctx.fillText(s, x, y); }
+  function txt(s, x, y, size, color, align, bold) { ctx.font = (bold ? 'bold ' : '') + size + 'px system-ui, "Malgun Gothic", sans-serif'; ctx.textAlign = align || 'left'; ctx.textBaseline = 'middle'; ctx.fillStyle = color; ctx.fillText(s, x, y, V.cw * 0.98); }          // (a long hint is squeezed into a narrow window, not cut off)
   function draw() {
     const cw = V.cw, ch = V.ch; if (cw < 80 || ch < 120) return;
     ctx.setTransform(V.dpr, 0, 0, V.dpr, 0, 0);
@@ -314,7 +316,7 @@
     else if (G.msgT > 0) txt(G.msg, cw / 2, 70, 13, '#ff9a8a', 'center');
     btns = [];
     { const can = G.mode === 'play' && !G.anim && !G.queue.length && !V.live && !G.hint, ub = window.RBNotation.undoBtns(ctx, 1, can && (G.done || []).length > 0, can && (G.redo || []).length > 0); ub.forEach((b) => btns.push({ x: b.x, y: b.y, w: b.w, h: b.h, act: function () { if (b.on) (b.id === 'undo' ? undo : redo)(); } })); }
-    txt(TX.hintTxt, cw / 2, ch - 16, 12, '#7d89a8', 'center');
+    txt(TX.hintTxt, cw / 2, ch - NT.height() - 16, 12, '#7d89a8', 'center');
     if (G.mode === 'solved') {
       const pw = Math.min(360, cw - 40), px = cw / 2 - pw / 2, py = ch * 0.5 - 70;
       ctx.fillStyle = 'rgba(8,12,22,.92)'; ctx.fillRect(px, py, pw, 150); ctx.strokeStyle = '#ffd23c'; ctx.lineWidth = 2; ctx.strokeRect(px, py, pw, 150); ctx.lineWidth = 1;
@@ -327,6 +329,7 @@
 
   /* ---------- input ---------- */
   window.addEventListener('keydown', function (e) {
+    if (e.altKey || e.metaKey || e.ctrlKey && e.code !== 'KeyZ' && e.code !== 'KeyY') return;          // (browser shortcuts such as Alt+Left are no moves)
     if (e.code === 'ArrowLeft') { e.preventDefault(); rot(e.shiftKey ? BIG : GR); }
     else if (e.code === 'ArrowRight') { e.preventDefault(); rot(e.shiftKey ? -BIG : -GR); }
     else if (e.code === 'ArrowUp') { e.preventDefault(); G.sel = 0; }
@@ -379,6 +382,7 @@
     return best;
   }
   cv.addEventListener('pointerdown', function (e) {
+    if (e.isPrimary === false) return;          // (a second finger must not take over the drag of the first one)
     const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
     for (const b of btns) if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) { b.act(); return; }
     try { cv.setPointerCapture(e.pointerId); } catch (z) {}
@@ -387,6 +391,7 @@
     else { V.piece = null; V.drag = { x: e.clientX, y: e.clientY }; }
   });
   cv.addEventListener('pointermove', function (e) {
+    if (e.isPrimary === false) return;
     const pc = V.piece;
     if (pc && !(V.live && V.live.settle)) {
       const r = cv.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top, dx = px - pc.x0, dy = py - pc.y0;
@@ -414,6 +419,7 @@
   }
   window.__sqMiddleOp = middleOp;
   function endDrag(e) {
+    if (e && e.isPrimary === false) return;
     V.drag = null; V.piece = null;
     const lv = V.live; if (!lv || lv.settle) return;
     if (lv.kind === 'r') {
@@ -430,7 +436,7 @@
       lv.settle = { t: 0, dur: 0.12, from: lv.prog, to: lv.base };
     }
   }
-  cv.addEventListener('pointerup', endDrag); cv.addEventListener('pointercancel', function () { endDrag(null); });
+  cv.addEventListener('pointerup', endDrag); cv.addEventListener('pointercancel', function (e) { if (e.isPrimary !== false) endDrag(null); });
   window.addEventListener('resize', layout);
 
   /* ---------- exports for the shell ---------- */
@@ -438,7 +444,11 @@
   window.toggleAuto = function () { if (G.mode === 'solved') return false; setAuto(!G.auto); if (G.auto) { showPlan(); G.planWant = true; } return G.auto; };
   window.toggleNotation = function () { return NT.toggleInput(); };
   window.runNotation = runNotation;
-  window.giveHint = function () { if (G.mode !== 'play' || G.anim || G.queue.length || G.hint) return; const nm = nextSolveMove(); if (!nm || nm === 'wait') return; if (nm.t === 'r') G.sel = nm.l; G.hint = { t: 0, mv: nm }; };
+  window.giveHint = function () { if (G.mode !== 'play' || G.anim || G.queue.length || G.hint) return; setAuto(false); G.hintWait = true; askHint(); };
+  function askHint() {          // a solver still preparing answers 'wait': ask again every frame until it has the move
+    const nm = nextSolveMove(); if (nm === 'wait') { say(TX.wait, 0.3); return; }
+    G.hintWait = false; G.msgT = 0; if (!nm) return; if (nm.t === 'r') G.sel = nm.l; G.hint = { t: 0, mv: nm };
+  }
   window.toggleScrambleAnim = function () { G.animScr = !G.animScr; lsSet('rubik_anim', G.animScr ? '1' : '0'); return G.animScr; };
   window.getScrambleAnim = function () { return G.animScr; };
   window.toggleAutoScramble = function () { G.autoScr = !G.autoScr; lsSet('rubik_autoscr', G.autoScr ? '1' : '0'); return G.autoScr; };

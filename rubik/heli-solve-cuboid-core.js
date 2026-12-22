@@ -54,6 +54,9 @@
       for (let j = 0; j < n; j++) { const r = idx[ap(M, slots[uniq[i][2 * j]]).join(',')]; if (r === undefined) { ok = false; break; } st[2 * j] = r; st[2 * j + 1] = MUL[ROTIDX[RK(M)]][uniq[i][2 * j + 1]]; }
       if (!ok) continue; const k = key(st); if (!table.has(k)) { table.set(k, 0); uniq.push(st); }
     }
+    // the same search in the WASM kernel (heli-solve-kern.js) when it is loaded (the table then answers get() only)
+    const K = root.HKERN && cap > 100000 ? root.HKERN.table(n, moves, MUL, uniq.map(key), cap) : null;
+    if (K) return (CACHE[ck] = { slots: slots, idx: idx, moves: moves, table: K.table, apply: apply, key: key, size: K.table.size, depth: K.depth, complete: K.complete, n: n });
     let frontier = uniq.slice(), depth = 0, complete = true;
     while (frontier.length) {
       const next = [];

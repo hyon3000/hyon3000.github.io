@@ -1,4 +1,4 @@
-// Shared helpers of the two Bubble Shooter versions (line font forked from the Atari / Polycube games, bubble drawing, colour rules).
+// Shared helpers of the two Swap Puzzle versions (line font forked from the Atari / Polycube games, bubble drawing, colour rules).
 (function () {
 function drawLineChar(ctx, x, y, scale, char, color) {
   ctx.strokeStyle = color;

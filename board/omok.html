@@ -109,7 +109,7 @@ var local=/[?&]local=1/.test(location.search),pairing=false;
 var online=null,myColor=BL,discMsg='';
 var autoOn=false,autoTimer=0,newTimer=0;
 /* cumulative TOTAL: win +1, draw +0.5, loss 0; separate tallies for vs-computer and online, kept in localStorage */
-var TKEY='board_omok_total_v1',tot=null,counted=false;
+var TKEY='board_omok_total_v1',tot=null,counted=false,recMode=null,recRes=null;
 function emptyT(){return {points:0,wins:0,losses:0,draws:0,games:0};}
 function loadTot(){
  var o=null;try{o=JSON.parse(localStorage.getItem(TKEY)||'null');}catch(e){}
@@ -120,8 +120,14 @@ function saveTot(){try{localStorage.setItem(TKEY,JSON.stringify(tot));}catch(e){
 function tmode(){return online?'online':'ai';}
 function recordGame(res){      // res: 'win'|'loss'|'draw' for the local player; counted once per game
  if(counted)return;counted=true;
- var m=tmode(),T=tot[m];
+ var m=tmode(),T=tot[m];recMode=m;recRes=res;
  T.games++;if(res==='win'){T.wins++;T.points+=1;}else if(res==='draw'){T.draws++;T.points+=0.5;}else T.losses++;
+ T.points=Math.round(T.points*10)/10;saveTot();renderTot();
+}
+function unrecordGame(){    // an undone game-ending move takes its recorded result back
+ if(!counted)return;counted=false;
+ var m=recMode,T=m&&tot[m];recMode=null;if(!T)return;
+ T.games--;if(recRes==='win'){T.wins--;T.points-=1;}else if(recRes==='draw'){T.draws--;T.points-=0.5;}else T.losses--;
  T.points=Math.round(T.points*10)/10;saveTot();renderTot();
 }
 function gameEnded(){       // called when phase has just become 'over'
@@ -170,9 +176,9 @@ function resign(loser){
  phase='over';gameEnded();update();
 }
 function undo(){
- if(online)return false;
+ if(online||!mvs.length)return false;
  cancelJob();
- if(!mvs.length)return false;
+ if(phase==='over')unrecordGame();
  mvs.pop();rebuild();
  if(isAIc(1)||isAIc(2)){while(mvs.length&&isAIc(G.toMove)){mvs.pop();rebuild();}}
  phase='play';result=null;resultDetail='';winLine=null;hintPt=null;hintMsg='';flash='';
@@ -241,14 +247,14 @@ function scheduleAuto(){
    startGame();netNew();
   },3000);
  }
- if(!autoOn||autoTimer||!engine||phase!=='play'||thinking||!userTurn())return;
+ if(!autoOn||autoTimer||!engine||phase!=='play'||thinking||mode()==='none'||!userTurn())return;
  autoTimer=setTimeout(function(){
   autoTimer=0;
-  if(!autoOn||!engine||phase!=='play'||thinking||!userTurn())return;
+  if(!autoOn||!engine||phase!=='play'||thinking||mode()==='none'||!userTurn())return;
   thinking=true;update();
   callEngine(function(r){
    thinking=false;
-   if(phase==='play'&&userTurn()){var p=enginePlay(r);if(p>=0&&online)online.send({t:'move',x:p%N,y:(p/N)|0});}
+   if(autoOn&&phase==='play'&&userTurn()){var p=enginePlay(r);if(p>=0&&online)online.send({t:'move',x:p%N,y:(p/N)|0});}
    update();maybeAI();
   });
  },400);
@@ -431,6 +437,7 @@ cv.addEventListener('pointermove',function(e){
 });
 cv.addEventListener('pointerleave',function(){hover=-1;draw();});
 cv.addEventListener('pointerdown',function(e){
+ if(e.button!==0||!e.isPrimary)return;       // left button / first finger only (right, middle, second finger do nothing)
  e.preventDefault();
  var p=ptFromEvent(e);
  if(e.pointerType==='touch'||e.pointerType==='pen'){
@@ -445,13 +452,13 @@ cv.addEventListener('pointerdown',function(e){
 $('bNew').onclick=function(){if(online&&!online.isHost){online.send({t:'newreq'});return;}if(mode()==='none'){startOnline();return;}startGame();netNew();};
 $('bUndo').onclick=undo;
 $('bResign').onclick=function(){if(online&&phase==='play')online.send({t:'resign'});resign();};
-$('bHint').onclick=hint;$('bAutoPlay').onclick=toggleAuto;
+$('bHint').onclick=hint;$('bAutoPlay').onclick=function(){if(window.parent!==window&&window.parent.toggleAuto)window.parent.toggleAuto();else toggleAuto();};      // through the shell, so its menu check mark follows
 $('bOnline').onclick=function(){startOnline();};
 $('selRule').onchange=function(){setRule(this.value);};
 $('selLevel').onchange=function(){setLevel(this.value);};
 $('chkNum').onchange=function(){showNum=this.checked;draw();};
 $('bSide').onclick=swapSides;
-$('bTotRst').onclick=function(){if(confirm(t('tReset'))){tot[tmode()]=emptyT();saveTot();renderTot();}};
+$('bTotRst').onclick=function(){if(confirm(t('tReset'))){if(recMode===tmode())recMode=null;tot[tmode()]=emptyT();saveTot();renderTot();}};
 
 /* ---------------- online play ---------------- */
 function netNew(){if(online&&online.isHost)online.send({t:'new',rule:rule});}
@@ -486,7 +493,7 @@ function startOnline(){
   },
   onMessage:onNetMsg,
   onClose:function(){disconnected();},
-  onCancel:function(){pairing=false;update();},
+  onCancel:function(){pairing=false;update();maybeAI();},
   onAI:engine?function(){startVsAI();}:undefined
  });
  return true;
@@ -495,7 +502,8 @@ window.startOnline=startOnline;
 window.isOnline=function(){return !!online;};
 
 /* ---------------- exports ---------------- */
-window.newGame=function(){if(online&&!online.isHost){online.send({t:'newreq'});return;}if(mode()==='none'){startOnline();return;}startGame();netNew();};
+window.newGame=function(){if(autoOn){toggleAuto();try{if(window.parent!==window&&window.parent.markAuto)window.parent.markAuto(false);}catch(e){}}      // New Game turns auto play off
+ if(online&&!online.isHost){online.send({t:'newreq'});return;}if(mode()==='none'){startOnline();return;}startGame();netNew();};
 window.undo=undo;
 window.toggleVsAI=toggleVsAI;
 window.isVsAI=function(){return !!(engine&&vsAI&&!online);};
@@ -522,7 +530,7 @@ window.__omok={
  board:function(){var o=[];for(var y=0;y<N;y++){var s='';for(var x=0;x<N;x++)s+='.XO'[G.b[y*N+x]];o.push(s);}return o;},
  info:function(){return {phase:phase,toMove:G.toMove,moveNo:mvs.length,result:result,rule:rule,last:G.last,thinking:thinking,autoOn:autoOn,hintPt:hintPt,vsAI:vsAI,online:!!online,human:human,level:level,mode:mode(),myColor:myColor,msg:(flash||hintMsg||discMsg)};},
  total:function(){return {shown:JSON.parse(JSON.stringify(tot[tmode()])),ai:JSON.parse(JSON.stringify(tot.ai)),online:JSON.parse(JSON.stringify(tot.online)),text:$('total').textContent};},
- resetTotal:function(){tot={ai:emptyT(),online:emptyT()};saveTot();renderTot();},
+ resetTotal:function(){recMode=null;tot={ai:emptyT(),online:emptyT()};saveTot();renderTot();},
  winLine:function(){return winLine?winLine.slice():null;},
  legal:function(){var o=[];for(var p=0;p<NN;p++)if(!G.b[p])o.push(p);return o;},
  undo:undo,

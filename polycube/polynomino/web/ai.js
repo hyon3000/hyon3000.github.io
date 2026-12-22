@@ -149,13 +149,22 @@
   }
   var ctxVec = null;
   function ctxDense(ctx) {
+    var k = root.PolyKernel && root.PolyKernel.run(model, 'ctx', ctx);                   // same result from WASM (ai-kernel.js) when available
+    if (k) return k;
     var cd = model.cd, out = new Float32Array(model.nout), o, i;
     for (o = 0; o < model.nout; o++) { var s = cd.b[o], row = o * cd.nin; for (i = 0; i < cd.nin; i++) if (ctx[i] !== 0) s += cd.w[row + i] * ctx[i]; out[o] = s; }
     return out;
   }
   function setCtx(ctx) { ctxVec = ctx && model && model.cd ? ctxDense(ctx) : null; }
   function itemAdv(rootFeat, hc, ctx) {          // A(s, a) (x vscale) for the item actions; column 0 (wait) is 0
-    var nout = model.nout, h = new Float32Array(nout), cv = ctxDense(ctx), i, o;
+    var cv = ctxDense(ctx);
+    var k = root.PolyKernel && root.PolyKernel.run(model, 'item', rootFeat, hc, cv);
+    var h = k || itemHidden(rootFeat, hc, cv);
+    var out = new Float32Array(h.length); for (var o = 0; o < h.length; o++) out[o] = (h[o] - h[0]) * model.vscale;
+    return out;
+  }
+  function itemHidden(rootFeat, hc, cv) {
+    var nout = model.nout, h = new Float32Array(nout), i, o;
     h.set(model.b1);
     for (i = 0; i < model.nin; i++) { var v = rootFeat[i]; if (v === 0) continue; var base = i * nout; for (o = 0; o < nout; o++) h[o] += v * model.wt[base + o]; }
     for (o = 0; o < nout; o++) { var s = h[o], row = o * model.wmIn; for (i = 0; i < model.wmIn; i++) s += model.wm[row + i] * hc[i]; h[o] = s + cv[o]; }
@@ -171,14 +180,15 @@
       for (o = 0; o < l.nout; o++) { var s3 = l.b[o], wo = o * l.nin; for (i = 0; i < l.nin; i++) s3 += h[i] * l.w[wo + i]; nh[o] = (li < L.length - 1 && s3 < 0) ? 0 : s3; }
       h = nh;
     }
-    var out = new Float32Array(h.length); for (o = 0; o < h.length; o++) out[o] = (h[o] - h[0]) * model.vscale;
-    return out;
+    return h;
   }
   function sigmoid(x) { return 1 / (1 + Math.exp(-x)); }
   // one GRU step (PyTorch gate order r,z,n): x Float32Array(SD) -> new hidden state; h may be null (zeros)
   function gruStep(h, x) {
-    var g = model.g, hid = g.hid, nin = g.in, gi = new Float32Array(3 * hid), gh = new Float32Array(3 * hid), out = new Float32Array(hid), j, i;
-    for (j = 0; j < 3 * hid; j++) {
+    var g = model.g, hid = g.hid, nin = g.in, out = new Float32Array(hid), j, i, gi, gh;
+    var k = root.PolyKernel && root.PolyKernel.run(model, 'gru', h, x);
+    if (k) { gi = k.gi; gh = k.gh; }
+    else for (gi = new Float32Array(3 * hid), gh = new Float32Array(3 * hid), j = 0; j < 3 * hid; j++) {
       var s = g.b_ih[j], row = j * nin;
       for (i = 0; i < nin; i++) if (x[i] !== 0) s += g.w_ih[row + i] * (x[i] > 3 ? 3 : (x[i] < -3 ? -3 : x[i]));
       gi[j] = s;
@@ -191,7 +201,11 @@
     return out;
   }
   // value of one candidate given the memory after this candidate's events (hc)
+  // beyond the largest possible discounted return it is extrapolation error
+  function clipValue(v) { return v < -20 ? -20 : (v > model.vmax ? model.vmax : v); }
   function forward(feat, hc) {
+    var k = root.PolyKernel && root.PolyKernel.run(model, 'value', feat.f, feat.ids, hc, ctxVec);
+    if (k !== null && k !== undefined) return clipValue(k * model.vscale);
     var x = feat.f, ids = feat.ids, nout = model.nout, h = new Float32Array(nout), i, o;
     h.set(model.b1);
     for (i = 0; i < model.nin; i++) {
@@ -222,8 +236,7 @@
       }
       h = nh;
     }
-    var v = h[0] * model.vscale;
-    return v < -20 ? -20 : (v > model.vmax ? model.vmax : v);   // beyond the largest possible discounted return it is extrapolation error
+    return clipValue(h[0] * model.vscale);
   }
 
   // Q of every candidate = r + gamma*V(afterstate | memory); hprev = memory after absorbing what happened so far.

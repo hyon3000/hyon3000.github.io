@@ -641,6 +641,10 @@
   }
   function bondBroken(S, pl, m, a) {
     const bk = S.cfg.bond;
+    if (bk === 'face' || bk === 'cloud') {          // the same test in the WASM kernel (heli-solve-kern.js) when that is loaded
+      const K = (typeof window !== 'undefined' ? window : globalThis).HKERN, r = K && K.bond ? K.bond(S, pl, m, a) : undefined;
+      if (r !== undefined) return r;
+    }
     if (bk === 'ff') return ffProblem(S, pl, m, a) !== '';
     if (bk === 'face') return faceBondBroken(S, pl, m, a);
     if (bk === 'cloud') return cloudBroken(S, pl, m, a);

@@ -42,6 +42,7 @@
   function legal(S, p, c) {
     if (S.phase === 'over' || S.turn !== p || S.hands[p].indexOf(c) < 0) return false;
     if (S.phase === 'drawn' && c !== S.drawn) return false;
+    if (S.hands[p].length === 1 && atkVal(c)) return false;   /* an attack card (2, A, joker) cannot be the last card */
     if (S.atk > 0) return S.phase === 'play' && defends(S.atkCard, c);
     return isJoker(c) || suit(c) === S.suit || rank(c) === S.rank;
   }
@@ -143,7 +144,7 @@
       else sc += S.atk > 0 ? 3.5 : 2.5;
     }
     if (!isJoker(c) && again(c)) sc += follow > 0 ? 3.2 : -1.5;
-    if (h.length === 1) sc += follow > 0 ? 3 : 0;
+    if (h.length === 1) sc += atkVal(h[0]) ? -3 : follow > 0 ? 3 : 0;      /* an attack card cannot be the last one */
     sc += 0.12 * count(h, function (x) { return suit(x) === suit(c); });       /* shed from the long suit, keep suit variety */
     if (!isJoker(c) && !v && r !== 7 && !again(c)) sc += 0.3;
     return { score: sc + Math.random() * 0.15, suit: ns };

@@ -76,7 +76,9 @@
     const dd = descOf(S, 'ff'); if (!dd) return null;
     const st = C.genState(X, dd.gd); if (!st) return null;
     const base = []; S.pieces.forEach((pc, i) => { if (hasSticker(pc)) base.push(i); });
-    return { key: 'ff:' + dd.gd.key, desc: dd.desc, base: base, st: Array.from(st), pre: dj, finish: (mv) => mv.map((m) => ({ p: dd.desc.moves[m.mi].p, a: angOf(m.q) })) };
+    return { key: 'ff:' + dd.gd.key, desc: dd.desc, base: base, st: Array.from(st), pre: dj,
+      opts: dims.slice().sort().join() === '2,2,4' ? { orderMs: 1000 } : undefined,          // 2x2x4: the best order is found well within a second (more time gives no shorter solutions); others: the default 6 s
+      finish: (mv) => mv.map((m) => ({ p: dd.desc.moves[m.mi].p, a: angOf(m.q) })) };
   }
 
   // ---- the general group solver (heli-solve-grp-core.js) for the fused cube (any blocks) and the shared cube (any chain): the unit stickers of the pieces are the points, see there
@@ -147,7 +149,7 @@
     wInit(); if (W.failed) return undefined;
     PL.pending = true; PL.failed = false; PL.failSig = sigOf(S); PL.why = '';
     const sig0 = PL.failSig;
-    wAsk({ cmd: 'solve', key: req.key, desc: req.desc, base: req.base, st: req.st }, (m) => {
+    wAsk({ cmd: 'solve', key: req.key, desc: req.desc, base: req.base, st: req.st, opts: req.opts }, (m) => {
       PL.pending = false;
       if (!m.ok) { PL.failed = true; PL.why = 'worker ' + m.error; return; }
       if (sigOf(S) !== sig0) return;

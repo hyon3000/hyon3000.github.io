@@ -196,11 +196,16 @@ ul.menu { min-width: 150px; width: max-content; }
     mb.find('.menu').hide().attr('aria-hidden', 'true').attr('aria-expanded', 'false');
   }
   window.runMenu = function (fn) { closeMenus(); setTimeout(fn, 0); return false; };
-  window.closeDlg = function (id) { document.getElementById(id).style.display = 'none'; };
+  // keyboard focus belongs to the game frame (after a load, a menu command, a closed dialog); not while the custom-size dialog inside the frame is open
+  function focusGame() {
+    try { var fr = document.getElementById('game'), dl = fr.contentDocument && fr.contentDocument.querySelector('.dlgwrap'); if (dl && dl.style.display !== 'none') return; fr.contentWindow.focus(); } catch (e) {}
+  }
+  window.closeDlg = function (id) { document.getElementById(id).style.display = 'none'; focusGame(); };
   window.openDlg = function (id) { document.getElementById(id).style.display = 'block'; };
   // the game frame is called directly; if the browser forbids that (file:// pages in Chrome are cross-origin) a message is sent instead
   window.callGame = function (name, arg) {
     var fr = document.getElementById('game'), r;
+    focusGame();
     try { var w = fr.contentWindow; if (typeof w[name] !== 'function') throw new Error('x'); r = w[name](arg); } catch (e) { try { fr.contentWindow.postMessage({ ngCmd: name, v: arg }, '*'); } catch (e2) {} return undefined; }
     return r;
   };
@@ -213,6 +218,7 @@ ul.menu { min-width: 150px; width: max-content; }
   window.markAuto = markAuto; window.setAutoMark = markAuto;
   function markAuto(on) { var a = document.querySelector('.menu-autosolve .mi-label'); if (a) a.textContent = (on ? '✓ ' : '\u3000') + a.textContent.replace(/^[✓\u2713]\s*/, '').replace(/^\u3000/, ''); }
   window.goFullscreen = function () { var el = document.getElementById('mainwin'); if (el.requestFullscreen) el.requestFullscreen(); };
+  window.addEventListener('keydown', function (e) { if (e.repeat && /^F[2-5]$/.test(e.key)) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);      // a held F key acts once
   document.addEventListener('keydown', function (e) {
     if (e.key === 'F2') { e.preventDefault(); window.newGame(); } else if (e.key === 'F3') { e.preventDefault(); window.toggleAuto(); } else if (e.key === 'F4') { e.preventDefault(); window.giveHint(); }
   });
@@ -228,12 +234,12 @@ ul.menu { min-width: 150px; width: max-content; }
         if (!fd.__hooked) {
           fd.__hooked = 1;
           fd.addEventListener('pointerdown', closeMenus);
-          fd.addEventListener('keydown', function (e) { if (/^F[234]$/.test(e.key)) { e.preventDefault(); document.dispatchEvent(new KeyboardEvent('keydown', { key: e.key })); } });
+          fd.addEventListener('keydown', function (e) { if (/^F[234]$/.test(e.key)) { e.preventDefault(); if (!e.repeat) document.dispatchEvent(new KeyboardEvent('keydown', { key: e.key })); } });
         }
         if (typeof fw.getSize === 'function') { var s = fw.getSize(); if (s !== curSize) { curSize = s; marks(); } }
       } catch (e) {}
     }
-    document.getElementById('game').addEventListener('load', hookFrame); hookFrame(); setInterval(hookFrame, 400);
+    document.getElementById('game').addEventListener('load', function () { hookFrame(); focusGame(); }); hookFrame(); setInterval(hookFrame, 400);
     document.getElementById('game').src = frameUrl();
     marks();
   });

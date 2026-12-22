@@ -229,7 +229,12 @@
   // The scramble of the game is a number of half turns (every layer angle is 0 or 180 degrees) followed by up to four jumbling turns of layers to other stops.  Undoing exactly those: every layer whose
   // angle is not 0 / 180 degrees goes back to 0 or 180 (through its other stops if it was jumbled twice).  Iterative deepening over the turns of the layers that are off, a refused turn cuts the branch.
   // This also frees layers that were turned a quarter (they block the others although they are on the lattice).
-  function dejumbleStops(S, ms, trust, cap) {          // cap: collect up to cap different lattice states (an array of paths) instead of the first path          // trust: the turns skip the contact test (the axis cube from n = 5: it is the slow part and refuses most turns)
+  // the same search in the WASM kernel (heli-solve-kern.js) when it can be used
+  function dejumbleStops(S, ms, trust, cap) {
+    const K = window.HKERN, r = K ? K.dejumble(S, ms, trust, cap) : undefined;
+    return r !== undefined ? r : dejumbleStopsJS(S, ms, trust, cap);
+  }
+  function dejumbleStopsJS(S, ms, trust, cap) {          // cap: collect up to cap different lattice states (an array of paths) instead of the first path          // trust: the turns skip the contact test (the axis cube from n = 5: it is the slow part and refuses most turns)
     const C = cloneS(S), np = C.cfg.planes.length, t0 = Date.now(), TW = 2 * Math.PI;
     const home = (a) => { const r = ((a % TW) + TW) % TW; return Math.min(r, Math.abs(r - Math.PI), TW - r) < 1e-3; };
     const offs = () => { const r = []; for (let p = 0; p < np; p++) if (!home(C.ang[p])) r.push(p); return r; };
@@ -310,6 +315,38 @@
     return r;
   }
 
+  // ---------------------------------------------------------------- the long searches, off the main thread (heli-solve-kern-worker.js)
+  function run(S, job) {
+    if (job.kind === 'first') {          // the candidates of strategy3
+      const c = dejumbleStops(S, 20000, false, 1) || [];
+      if (c.length || job.have) return { stops: c, other: null };
+      return { stops: c, other: dejumbleStops(S, 20000) || dejumble(S) || dejumbleExact(S) || dejumbleSearch(S, 6000) };
+    }
+    if (job.kind === 'all') return dejumbleStops(S, 20000, false, 60) || [];
+    if (job.kind === 'chain') return dejumbleStops(S, 20000, job.trust) || dejumble(S) || dejumbleExact(S) || dejumbleSearch(S, 6000);
+    if (job.kind === 'bfs') return bfsPlan(S, job.limit);
+    return null;
+  }
+  // offload(S, job, cb) calls cb(run(S, job)) later; without a worker (or when it fails) at once, on this thread.  The returned function cancels the job (cb is then never called).
+  const OW = { worker: null, failed: false, id: 0, cur: null };
+  function owStop() { if (OW.worker) { try { OW.worker.terminate(); } catch (e) {} } OW.worker = null; OW.cur = null; }
+  function offload(S, job, cb) {
+    const local = () => { cb(run(S, job)); return () => {}; };
+    if (OW.failed || typeof Worker === 'undefined') return local();
+    if (OW.cur) { const old = OW.cur; owStop(); old.local(); }          // (two solvers never search at once; should one still do so, the older job is finished here)
+    const id = ++OW.id, me = { id: id, local: local, kind: job.kind };
+    try {
+      if (!OW.worker) {
+        const w = new Worker('heli-solve-kern-worker.js'); OW.worker = w;
+        const broken = () => { if (OW.worker !== w) return; const c = OW.cur; OW.failed = true; owStop(); if (c) c.local(); };
+        w.onerror = (e) => { if (e && e.preventDefault) e.preventDefault(); broken(); };
+        w.onmessage = (ev) => { const m = ev.data, c = OW.cur; if (!c || m.id !== c.id) return; if (m.error !== undefined) { broken(); return; } OW.cur = null; if (c.kind === 'bfs') owStop(); c.done(m.result); };          // (the big search leaves a big memory behind: the worker is dropped)
+      }
+      me.done = cb; OW.cur = me;
+      OW.worker.postMessage({ id: id, n: S.cfg.n, shape: S.cfg.shape, job: job, pieces: S.pieces.map((pc) => ({ R: pc.R, T: pc.T, lg: pc.lg })), ang: S.ang });
+    } catch (e) { OW.failed = true; owStop(); return local(); }
+    return () => { if (OW.cur === me) owStop(); };
+  }
   // ---------------------------------------------------------------- strategy 1: reduce to the 3x3x3 (cubeaxis, cubemirror, cubemix)
   function strategy3(S, G) {
     // the plan is [dejumble moves] + [two-phase solution] + [orientation fix]; it is built piece by piece, so a stale plan is rebuilt
@@ -319,16 +356,20 @@
     if (H.isSolved(S)) return null;
     const nn = S.cfg.n, big = nn >= 4;
     if (big) { nwInit(nn); if (NW.failed) return undefined; if (!NW.ready) return 'wait'; } else { if (KW.failed) return undefined; kwInit(); if (!KW.ready) return 'wait'; }
-    if (PL.pending) return 'wait';
+    if (PL.pending) { if (!PL.job || PL.jobSig === sigOf(S)) return 'wait'; PL.job(); PL.job = null; PL.pending = false; }          // (the state changed while the search ran: drop it)
     const sig0 = sigOf(S);
+    if (PL.none === sig0) { PL.none = null; return undefined; }
     // The lattice states the dejumbling can end in: the engine lets pieces without an outer face pass through each other (mixup), so not every end state is a state of the cube group (a mirrored
     // centre arrangement ...); each candidate is checked (n = 3: legal3, n >= 4: the reduction solver says so) and the next one is taken when it is not a cube
     const cands = [], addC = (c) => { if (!cands.some((x) => JSON.stringify(x) === JSON.stringify(c))) cands.push(c); };
     if (latticeOk(S)) addC([]);          // (also a state whose pieces all stand on the lattice may be no cube state: layers that were jumbled twice; the search below gives the other candidates)
-    (dejumbleStops(S, 20000, false, 1) || []).forEach(addC);
-    if (!cands.length) { const dj = dejumbleStops(S, 20000) || dejumble(S) || dejumbleExact(S) || dejumbleSearch(S, 6000); if (dj) addC(dj); }
-    if (!cands.length) return undefined;
-    PL.pending = true; let ci = 0, moreDone = false;
+    PL.pending = true; PL.jobSig = sig0; PL.job = null;
+    const search = (job, then) => {          // then(result) when the state is still the same
+      let finished = false;
+      const cancel = offload(S, job, (r) => { finished = true; PL.job = null; if (sigOf(S) !== sig0) { PL.pending = false; return; } then(r); });
+      if (!finished) PL.job = cancel;
+    };
+    let ci = 0, moreDone = false;
     const bad = () => { if (big) NW.failed = true; else KW.failed = true; };
     const axis3 = !big && S.cfg.shape === 'cubeaxis';
     const PFX = ['U', "U'", 'R', "R'", 'F', "F'", 'D', "D'", 'L', "L'", 'B', "B'"];
@@ -336,7 +377,8 @@
       if (sigOf(S) !== sig0) { PL.pending = false; return; }
       if (ci >= cands.length && !moreDone) {          // the first end state was no cube: all the others the search finds
         moreDone = true; const tried = new Set(cands.map((c) => JSON.stringify(c)));
-        (dejumbleStops(S, 20000, false, 60) || []).forEach((c) => { if (!tried.has(JSON.stringify(c))) cands.push(c); });
+        search({ kind: 'all' }, (all) => { all.forEach((c) => { if (!tried.has(JSON.stringify(c))) cands.push(c); }); launch(); });
+        return;
       }
       if (ci >= cands.length) { PL.pending = false; PL.why = 'no cube state among ' + cands.length; bad(); return; }
       const pre = cands[ci++], C = cloneS(S); pre.forEach((m) => H.apply(C, m));
@@ -374,8 +416,13 @@
         handle(alg, [], 0);
       });
     };
-    launch();
-    return 'wait';
+    search({ kind: 'first', have: cands.length > 0 }, (r) => {
+      r.stops.forEach(addC);
+      if (!cands.length && r.other) addC(r.other);
+      if (!cands.length) { PL.pending = false; PL.none = sig0; return; }
+      launch();
+    });
+    return PL.none === sig0 ? (PL.none = null, undefined) : 'wait';
   }
   window.HSOLVERS.push({
     match: (shape, cfg) => (shape === 'cubeaxis' && cfg.n === 3) || ((shape === 'cubemirror' || shape === 'cubemix') && cfg.n >= 3),          // n = 3: Kociemba, n >= 4: the reduction solver solverN-core.js (worker) on the n x n facelets.  The axis cube from n = 4 is not covered: its same-coloured centres and wings differ in shape, so the colours alone do not tell the solved state
@@ -385,6 +432,10 @@
   // ---------------------------------------------------------------- small puzzles (floppy 1x3x3, boobcube 1x1x2): exact breadth-first search over the whole state space from the present state
   // (Jaap's Puzzle Page: the floppy cube has 192 positions of the 768 states the engine tells apart by piece identity; every state is within 9 moves)
   function bfsPlan(S, limit) {
+    const K = window.HKERN, r = K ? K.bfs(S, limit) : undefined;
+    return r !== undefined ? r : bfsPlanJS(S, limit);
+  }
+  function bfsPlanJS(S, limit) {
     const C = cloneS(S), np = C.cfg.planes.length, angs = () => [HALF, -HALF, Math.PI];
     const seen = new Set([sigOf(C)]); let frontier = [{ snap: snapshot(C), path: [] }];
     if (H.isSolved(C)) return [];
@@ -407,11 +458,20 @@
       if (H.isSolved(S)) return null;
       if (SM.plan) { const i = SM.sigs.indexOf(sigOf(S)); if (i >= 0 && i < SM.plan.length) return SM.plan[i]; }
       if (SM.failed) return undefined;
-      const pl = bfsPlan(S, 200000); if (!pl) { SM.failed = true; return undefined; }
-      const C = cloneS(S); SM.sigs = []; SM.plan = pl; pl.forEach((m) => { SM.sigs.push(sigOf(C)); H.apply(C, m); });
-      return pl.length ? pl[0] : null;
+      const sig0 = sigOf(S);
+      if (SM.job) { if (SM.jobSig === sig0) return 'wait'; SM.job(); SM.job = null; }
+      let now;          // set when the search ran on this thread
+      const cancel = offload(S, { kind: 'bfs', limit: 200000 }, (pl) => {
+        SM.job = null;
+        if (sigOf(S) !== sig0) { now = 'wait'; return; }
+        if (!pl) { SM.failed = true; now = undefined; return; }
+        const C = cloneS(S); SM.sigs = []; SM.plan = pl; pl.forEach((m) => { SM.sigs.push(sigOf(C)); H.apply(C, m); });
+        now = pl.length ? pl[0] : null;
+      });
+      if (now !== undefined || SM.failed) return now;
+      SM.job = cancel; SM.jobSig = sig0; return 'wait';
     },
     plan: (S) => { if (!SM.plan) return null; const i = SM.sigs.indexOf(sigOf(S)); return i >= 0 ? SM.plan.slice(i) : null; },
   });
-  window.__hbox = { properCentres: properCentres, legal3: legal3, rotFixAxis: rotFixAxis, centreFixMoves: centreFixMoves, NW: NW, bfsPlan: bfsPlan, SM: SM, facelets: facelets, faceletString: faceletString, dejumble: dejumble, dejumbleStops: dejumbleStops, dejumbleExact: dejumbleExact, dejumbleSearch: dejumbleSearch, orientFix: orientFix, cloneS: cloneS, latticeOk: latticeOk, PL: PL, KW: KW, movesOf: movesOf };
+  window.__hbox = { run: run, offload: offload, OW: OW, dejumbleStopsJS: dejumbleStopsJS, bfsPlanJS: bfsPlanJS, cloneS: cloneS, PL3: PL, properCentres: properCentres, legal3: legal3, rotFixAxis: rotFixAxis, centreFixMoves: centreFixMoves, NW: NW, bfsPlan: bfsPlan, SM: SM, facelets: facelets, faceletString: faceletString, dejumble: dejumble, dejumbleStops: dejumbleStops, dejumbleExact: dejumbleExact, dejumbleSearch: dejumbleSearch, orientFix: orientFix, cloneS: cloneS, latticeOk: latticeOk, PL: PL, KW: KW, movesOf: movesOf };
 })();

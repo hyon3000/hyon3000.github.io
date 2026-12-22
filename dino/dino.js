@@ -25,9 +25,10 @@
 
   var origOver = Runner.prototype.gameOver;
   Runner.prototype.gameOver = function () { origOver.apply(this, arguments); if (this.highestScore > loadBest()) saveBest(this.highestScore); };
+  // the Runner is created on DOMContentLoaded, after jQuery's ready callbacks, and its meter only after the sprite loads: restore the saved best in init()
+  var origInit = Runner.prototype.init;
+  Runner.prototype.init = function () { origInit.apply(this, arguments); var b = loadBest(); if (b) { this.highestScore = b; this.distanceMeter.setHighScore(b); } };
   $(function () {
-    var r = runner(), b = loadBest();
-    if (r && b) { r.highestScore = b; r.distanceMeter.setHighScore(b); }
     if ($('.menu-bar').length) $('.menu-bar').menubar();
     $('.window').draggable({ handle: '.title' });
     $('#mainwin .title-button.minimize').on('click', function () { $('#mainwin').hide(); });
@@ -46,6 +47,10 @@
   window.openHelp = function () { document.getElementById('helpWin').style.display = 'block'; };
   window.newGame = function () {
     var r = runner(); if (!r) return;
+    if (DinoBot.on) {          // New Game turns auto-play off, and the player starts from the beginning
+      window.toggleAuto();
+      if (r.playing && !r.crashed) { r.stop(); r.paused = false; r.restart(); return; }
+    }
     if (r.crashed || !r.playing) { if (r.crashed) r.restart(); else r.onKeyDown({ keyCode: 32, type: 'keydown', target: document.body, preventDefault: function () {} }); }
   };
   window.resetBest = function () { saveBest(0); var r = runner(); if (r) { r.highestScore = 0; r.distanceMeter.setHighScore(0); } };
@@ -81,23 +86,24 @@
     frame.addEventListener('pointerdown', function (e) {
       var r = runner(); if (!r || (window.DinoBot && DinoBot.on)) return;
       e.preventDefault(); try { frame.setPointerCapture(e.pointerId); } catch (x) {}
-      down = { y: e.clientY }; jumping = ducking = false;
+      if (down) { setJump(r, false); setDuck(r, false); }      // a second finger: release what the first one holds, only its own events count from now on
+      down = { y: e.clientY, id: e.pointerId }; jumping = ducking = false;
       if (r.crashed) { if (performance.now() - r.time >= r.config.GAMEOVER_CLEAR_TIME) r.restart(); down = null; return; }
       if (!r.playing) { r.onKeyDown(ev(32, 'keydown')); setTimeout(function () { r.onKeyUp(ev(32, 'keyup')); }, 60); down = null; }      // a tap on the stopped game starts it
     });
     frame.addEventListener('pointermove', function (e) {
-      var r = runner(); if (!down || !r || r.crashed) return;
+      var r = runner(); if (!down || !r || r.crashed || e.pointerId !== down.id) return;
       var dy = e.clientY - down.y;
       if (dy < -TH) { setDuck(r, false); setJump(r, true); }
       else if (dy > TH) { setJump(r, false); setDuck(r, true); }
       else if (Math.abs(dy) < TH * 0.4) { setJump(r, false); setDuck(r, false); }
     });
-    function up() { var r = runner(); if (!down || !r) { down = null; return; } down = null; setJump(r, false); setDuck(r, false); }
+    function up(e) { var r = runner(); if (!down || e.pointerId !== down.id) return; down = null; if (r) { setJump(r, false); setDuck(r, false); } }
     frame.addEventListener('pointerup', up); frame.addEventListener('pointercancel', up);
   })();
 
   document.addEventListener('keydown', function (e) {
     if (e.key === 'F2') { e.preventDefault(); newGame(); }
-    if (e.key === 'F3') { e.preventDefault(); toggleAuto(); }
+    if (e.key === 'F3') { e.preventDefault(); if (!e.repeat) toggleAuto(); }
   });
 })();

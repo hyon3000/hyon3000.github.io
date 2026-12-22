@@ -51,17 +51,22 @@
   function pos(e) { const r = canvas.getBoundingClientRect(), d = window.devicePixelRatio || 1; return { x: (e.clientX - r.left) * d, y: (e.clientY - r.top) * d }; }
   function cellAt(p) { const x = Math.floor((p.x - S.bx) / S.cs), y = H - 1 - Math.floor((p.y - S.by) / S.cs); return (x < 0 || y < 0 || x >= W || y >= H) ? -1 : G.idx(x, y, 0); }
   function doSwap(a, b) { S.sel = -1; G.setAuto(false); return G.trySwap(a, b); }
+  canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
   canvas.addEventListener('pointerdown', function (e) {
+    window.focus();
     try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
-    if (G.mode === 'start') { G.newGame(); return; }
-    if (G.mode === 'over') { if (performance.now() - (S.overAt || 0) > 500) G.newGame(); return; }
+    if (G.mode === 'start') { G.userNewGame(); return; }
+    if (G.mode === 'over') { if (performance.now() - (S.overAt || 0) > 500) G.userNewGame(); return; }
+    if (e.pointerType === 'mouse' && e.button !== 0) return;      // right / middle click: no selecting or swapping
     if (G.auto) G.setAuto(false);
     G.plan = null; G.pendingHint = false;
     const p = pos(e), c = cellAt(p);
-    S.down = c >= 0 ? { c: c, x: p.x, y: p.y, done: false } : null;
+    S.down = c >= 0 ? { c: c, x: p.x, y: p.y, done: false, id: e.pointerId } : null;
   });
+  canvas.addEventListener('pointercancel', function (e) { if (S.down && S.down.id === e.pointerId) S.down = null; });
   canvas.addEventListener('pointermove', function (e) {
-    const d = S.down; if (!d || d.done || G.mode !== 'play') return;
+    const d = S.down; if (!e.buttons) { S.down = null; return; }      // no button held: a stale press (lost pointerup) ends here
+    if (!d || d.done || d.id !== e.pointerId || G.mode !== 'play') return;
     const p = pos(e), dx = p.x - d.x, dy = p.y - d.y;
     if (Math.hypot(dx, dy) < S.cs * 0.4) return;
     d.done = true;
@@ -71,7 +76,7 @@
     doSwap(d.c, G.idx(nx, ny, 0));
   });
   window.addEventListener('pointerup', function (e) {
-    const d = S.down; S.down = null; if (!d || d.done || G.mode !== 'play') return;
+    const d = S.down; if (!d || d.id !== e.pointerId) return; S.down = null; if (d.done || G.mode !== 'play') return;
     if (G.busy()) return;
     const c = d.c;
     if (S.sel < 0) S.sel = c;
@@ -79,7 +84,7 @@
     else if (G.adjacent(S.sel, c)) doSwap(S.sel, c);
     else S.sel = c;
   });
-  window.addEventListener('keydown', function (e) { if ((e.key === ' ' || e.key === 'Enter') && G.mode !== 'play') { e.preventDefault(); G.newGame(); } });
+  window.addEventListener('keydown', function (e) { if ((e.key === ' ' || e.key === 'Enter') && G.mode !== 'play') { e.preventDefault(); G.userNewGame(); } });
 
   let last = 0, wasOver = false;
   function frame(t) {

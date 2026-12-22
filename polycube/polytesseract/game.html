@@ -60,7 +60,7 @@ canvas{display:block;width:100%;height:100%;touch-action:none;background:#000}
 
 <div id="about1" class="ao"><div class="ai">
 <h2>I. Polytesseract</h2>
-<p><span class="lang-ko">4D 폴리테서렉트 테트리스. 7&times;7&times;7 (XYW) 바닥에 블록을 쌓고, 면을 채우면 점수를 얻습니다.</span><span class="lang-en" style="display:none">4D Polytesseract Tetris. Stack blocks on 7&times;7&times;7 (XYW) floor and clear planes to score.</span></p>
+<p><span class="lang-ko">4D 폴리테서렉트 테트리스. 7&times;7&times;7 (XYW) 바닥에 블록을 쌓고, X나 Y 방향으로 한 줄(7칸)을 채우면 줄이 지워지고 점수를 얻습니다.</span><span class="lang-en" style="display:none">4D Polytesseract Tetris. Stack blocks on 7&times;7&times;7 (XYW) floor; a full row of 7 cells along X or Y is cleared and scores.</span></p>
 <p><span class="lang-ko">6개 회전 평면 (XY, YZ, XZ, XW, YW, ZW), W축 이동 지원.</span><span class="lang-en" style="display:none">6 rotation planes (XY, YZ, XZ, XW, YW, ZW), W-axis movement.</span></p>
 <div class="row"><img src="assets/images/img_000.png" alt="img_000" alt="gp"><div>
 <p><b style="color:#ff0">&radic;(<span class="lang-ko">줄</span><span class="lang-en" style="display:none">lines</span>)</b><span class="lang-ko">배 가산. 800점마다 Lv &uarr;</span><span class="lang-en" style="display:none"> multiplier. Lv &uarr; every 800pts</span></p>
@@ -90,8 +90,8 @@ canvas{display:block;width:100%;height:100%;touch-action:none;background:#000}
 <span class="lang-en" style="display:none">Toggle rainbow coloring by W-axis depth. When ON, W=0(red)~W=6(violet) shows 4D position as color.</span></p>
 
 <p><span style="color:#ff0;font-weight:bold">D-pad <span class="lang-ko">(방향패드)</span></span><br>
-<span class="lang-ko">6방향 격자 패드. 상(Y−)·하(Y+)·좌(X−)·우(X+): XY 이동.<br>우상(W+)·좌하(W−): W축 이동. <b style="color:#fff">중심: 소프트드롭</b></span>
-<span class="lang-en" style="display:none">6-way grid pad. N(Y−)·S(Y+)·W(X−)·E(X+): XY movement.<br>NE(W+)·SW(W−): W-axis. <b style="color:#fff">Center: Soft Drop</b></span></p>
+<span class="lang-ko">6방향 격자 패드. 상(Y−)·하(Y+)·좌(X−)·우(X+): XY 이동.<br>우상(W−)·좌하(W+): W축 이동. <b style="color:#fff">중심: 소프트드롭</b></span>
+<span class="lang-en" style="display:none">6-way grid pad. N(Y−)·S(Y+)·W(X−)·E(X+): XY movement.<br>NE(W−)·SW(W+): W-axis. <b style="color:#fff">Center: Soft Drop</b></span></p>
 
 <p><span style="color:#fff;font-weight:bold">&#9660;&#9660; <span class="lang-ko">하드드롭</span><span class="lang-en" style="display:none">Hard Drop</span></span>
  · <span style="color:#f0f;font-weight:bold">&#9632; <span class="lang-ko">홀드</span><span class="lang-en" style="display:none">Hold</span></span><br>
@@ -237,6 +237,8 @@ canvas{display:block;width:100%;height:100%;touch-action:none;background:#000}
 <script src="web/texture-data.js"></script>
 <script src="web/rawblock-data.js"></script>
 <script src="../autosolve-bridge.js"></script>
+<script src="../web/ai-wasm.js"></script>
+<script src="../web/ai-kernel.js"></script>
 <script src="../web/ai-nd.js"></script>
 <script src="../battle.js"></script>
 <script src="web/app.js"></script>

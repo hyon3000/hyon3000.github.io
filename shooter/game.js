@@ -117,6 +117,7 @@
   function newGame() { SH.startGame(s); paused = false; hintT = 0; }
   function startIfIdle() { if (s.phase === 'title' || (s.phase === 'over' && s.ph > 60)) { newGame(); return true; } return false; }
   window.addEventListener('keydown', function (e) {
+    if (e.ctrlKey || e.altKey || e.metaKey) return;      // browser shortcuts (Ctrl+P, Ctrl+arrow ...) are not game keys
     if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space'].indexOf(e.code) >= 0) e.preventDefault();
     if (e.repeat && e.code !== 'Space') { keys[e.code] = true; return; }
     keys[e.code] = true;
@@ -124,16 +125,18 @@
     else if (e.code === 'KeyP') togglePause();
   });
   window.addEventListener('keyup', function (e) { keys[e.code] = false; });
-  window.addEventListener('blur', function () { keys = {}; });
+  window.addEventListener('blur', function () { keys = {}; ptr = null; ptrId = null; });
   function px(e) { var r = cv.getBoundingClientRect(); return (e.clientX - r.left) * (W / r.width); }
-  cv.addEventListener('pointerdown', function (e) { e.preventDefault(); if (startIfIdle()) return; ptr = px(e); try { cv.setPointerCapture(e.pointerId); } catch (x) {} });
-  cv.addEventListener('pointermove', function (e) { if (ptr !== null) ptr = px(e); });
-  function endPtr() { ptr = null; }
+  // the last pressed primary pointer controls the ship; other fingers / the right button do not steer or fire
+  var ptrId = null;
+  cv.addEventListener('pointerdown', function (e) { e.preventDefault(); window.focus(); if (e.button !== 0) return; if (startIfIdle()) return; ptrId = e.pointerId; ptr = px(e); try { cv.setPointerCapture(e.pointerId); } catch (x) {} });
+  cv.addEventListener('pointermove', function (e) { if (e.pointerId === ptrId) ptr = px(e); });
+  function endPtr(e) { if (e.pointerId === ptrId) { ptr = null; ptrId = null; } }
   cv.addEventListener('pointerup', endPtr); cv.addEventListener('pointercancel', endPtr);
 
   /* ---------- exports (called by the shell) ---------- */
   function togglePause() { if (s.phase === 'title' || s.phase === 'over') return paused; paused = !paused; return paused; }
-  window.newGame = newGame;
+  window.newGame = function () { autoOn = false; newGame(); };      // New Game turns auto-play off (its own next game after a game over keeps it on)
   window.togglePause = togglePause;
   window.toggleAuto = function () { autoOn = !autoOn; if (autoOn && (s.phase === 'title' || s.phase === 'over')) newGame(); return autoOn; };
   window.giveHint = function () { if (!autoOn) AI.decide(s); hintT = 120; };

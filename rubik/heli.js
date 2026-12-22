@@ -9,8 +9,8 @@
   const NP = ISCUB || NN >= 2 ? HC.config(NX, SH).planes.length : 0;
   const JANG = SH === 'tetra' || ISCUB ? '90' : SH === 'dodeca' || SH === 'dodecaft' ? '72' : (SH === 'dodecaet' || SH === 'icosaet') ? '' : (SH === 'octact' || SH === 'icosact') ? '180' : '70.53';
   const cv = document.getElementById('app'), ctx = cv.getContext('2d');
-  const TX = KO ? { name: SH === 'cuboidx' ? ABC.join('×') + ' 익스텐디드 큐보이드' : SH === 'cuboidff' ? ({ '1,1,2': '얼간이큐브', '1,3,3': '플로피큐브', '2,2,3': '슬림타워(2*2*3)', '2,2,4': '슬림타워(2*2*4)' }[ABC.join(',')] || ABC.join('×') + ' 풀리펑셔널 큐보이드') : SH === 'dodecaft' ? '정십이면체FT (n=' + NN + ')' : SH === 'octact' ? '정팔면체CT (n=' + NN + ')' : SH === 'icosact' ? '정이십면체CT (n=' + NN + ')' : SH === 'dodecaet' ? (NN === 2 ? '빅촙' : '정십이면체ET (n=' + NN + ')') : SH === 'icosaet' ? '정이십면체ET (n=' + NN + ')' : SH === 'dodeca' ? '정십이면체FT-Deepcut (n=' + NN + ')' : SH === 'octa' ? '정팔면체ET (n=' + NN + ')' : SH === 'tetra' ? (NN === 2 ? '피라몰픽스' : '정사면체ET (n=' + NN + ')') : NN === 2 ? '리틀촙' : NN === 3 ? '헬리콥터큐브' : '정육면체ET (n=' + NN + ')', moves: '이동', time: '시간', best: '최고', solved: '완성!', newRec: '신기록!', again: '새 게임 (F2)', locked: '조각이 걸려 있어 이 면은 돌릴 수 없습니다', detach: '내부면 결합이 끊겨 본체가 갈라지므로 돌릴 수 없습니다', cover: '스티커 면이 다른 셀의 내부(검은) 면에 닿게 되어 돌릴 수 없습니다', stuck: '이 층은 90도로 돌리면 걸립니다 (180도만 가능)', none: '이 조각은 돌릴 수 있는 면이 없습니다', next: '다음 수', hintTxt: '빈 곳을 끌면 시점 회전 · 조각을 끌어 층 돌리기 · ' + (SH === 'cuboidff' ? '회전축은 층의 가운데를 지남. 모든 층이 90도로 돌지만 직사각형 층은 모양을 변형하고, 칸이 어긋나면 다른 층이 걸림(점블링). 내부면끼리의 결합으로 본체가 둘로 갈라지면 불가' : SH === 'dodeca' || SH === 'dodecaft' ? '72도씩 돌림' : '기본은 180도, ' + (JANG ? JANG + '도로' : '선이 맞는 각도로') + ' 돌리면 모양이 변형됨'), scr: '섞는 중...', free: '돌릴 수 있는 면' }
-    : { name: SH === 'cuboidx' ? ABC.join('×') + ' Extended Cuboid' : SH === 'cuboidff' ? ({ '1,1,2': 'Boobcube', '1,3,3': 'Floppy Cube', '2,2,3': 'Slim Tower (2*2*3)', '2,2,4': 'Slim Tower (2*2*4)' }[ABC.join(',')] || ABC.join('×') + ' Fully Functional Cuboid') : SH === 'dodecaft' ? 'Dodecahedron FT (n=' + NN + ')' : SH === 'octact' ? 'Octahedron CT (n=' + NN + ')' : SH === 'icosact' ? 'Icosahedron CT (n=' + NN + ')' : SH === 'dodecaet' ? (NN === 2 ? 'Big Chop' : 'Dodecahedron ET (n=' + NN + ')') : SH === 'icosaet' ? 'Icosahedron ET (n=' + NN + ')' : SH === 'dodeca' ? 'Dodecahedron FT-Deepcut (n=' + NN + ')' : SH === 'octa' ? 'Octahedron ET (n=' + NN + ')' : SH === 'tetra' ? (NN === 2 ? 'Pyramorphix' : 'Tetrahedron ET (n=' + NN + ')') : NN === 2 ? 'Little Chop' : NN === 3 ? 'Helicopter Cube' : 'Cube ET (n=' + NN + ')', moves: 'Moves', time: 'Time', best: 'Best', solved: 'SOLVED!', newRec: 'New best!', again: 'New game (F2)', locked: 'A piece is in the way - this prism is locked', detach: 'The turn would split the body (inner-face bonds break) - not possible', cover: 'A sticker face would touch an inner face - not possible', stuck: 'This layer jams at 90 degrees (only 180 degrees)', none: 'This piece has no free prism to turn', next: 'Next move', hintTxt: 'Drag empty space to rotate the view · drag a piece to turn its layer · ' + (SH === 'cuboidff' ? 'every axis goes through the middle of the layer; every layer turns by 90 degrees, a rectangular one deforms the shape and if the cells end up off the lattice the other layers jam (jumbling); a turn that splits the body in two (only inner-against-inner faces hold it together) is not possible' : SH === 'dodeca' || SH === 'dodecaft' ? 'turns of 72 degrees' : '180 degrees normally, ' + (JANG ? 'a ' + JANG + ' degree turn' : 'a turn that lines the cuts up') + ' deforms the shape'), scr: 'Scrambling...', free: 'Free prisms' };
+  const TX = KO ? { name: SH === 'cuboidx' ? ABC.join('×') + ' 익스텐디드 큐보이드' : SH === 'cuboidff' ? ({ '1,1,2': '얼간이큐브', '1,3,3': '플로피큐브', '2,2,3': '슬림타워(2*2*3)', '2,2,4': '슬림타워(2*2*4)' }[ABC.join(',')] || ABC.join('×') + ' 풀리펑셔널 큐보이드') : SH === 'dodecaft' ? '정십이면체FT (n=' + NN + ')' : SH === 'octact' ? '정팔면체CT (n=' + NN + ')' : SH === 'icosact' ? '정이십면체CT (n=' + NN + ')' : SH === 'dodecaet' ? (NN === 2 ? '빅촙' : '정십이면체ET (n=' + NN + ')') : SH === 'icosaet' ? '정이십면체ET (n=' + NN + ')' : SH === 'dodeca' ? '정십이면체FT-Deepcut (n=' + NN + ')' : SH === 'octa' ? '정팔면체ET (n=' + NN + ')' : SH === 'tetra' ? (NN === 2 ? '피라몰픽스' : '정사면체ET (n=' + NN + ')') : NN === 2 ? '리틀촙' : NN === 3 ? '헬리콥터큐브' : '정육면체ET (n=' + NN + ')', moves: '이동', time: '시간', best: '최고', solved: '완성!', newRec: '신기록!', again: '새 게임 (F2)', locked: '조각이 걸려 있어 이 면은 돌릴 수 없습니다', detach: '내부면 결합이 끊겨 본체가 갈라지므로 돌릴 수 없습니다', cover: '스티커 면이 다른 셀의 내부(검은) 면에 닿게 되어 돌릴 수 없습니다', stuck: '이 층은 90도로 돌리면 걸립니다 (180도만 가능)', none: '이 조각은 돌릴 수 있는 면이 없습니다', next: '다음 수', hintTxt: '빈 곳을 끌면 시점 회전 · 조각을 끌어 층 돌리기 · ' + (SH === 'cuboidff' ? '회전축은 층의 가운데를 지남. 모든 층이 90도로 돌지만 직사각형 층은 모양을 변형하고, 칸이 어긋나면 다른 층이 걸림(점블링). 내부면끼리의 결합으로 본체가 둘로 갈라지면 불가' : SH === 'dodeca' || SH === 'dodecaft' ? '72도씩 돌림' : '기본은 180도, ' + (JANG ? JANG + '도로' : '선이 맞는 각도로') + ' 돌리면 모양이 변형됨'), scr: '섞는 중...', free: '돌릴 수 있는 면', wait: '해법 계산 중...' }
+    : { name: SH === 'cuboidx' ? ABC.join('×') + ' Extended Cuboid' : SH === 'cuboidff' ? ({ '1,1,2': 'Boobcube', '1,3,3': 'Floppy Cube', '2,2,3': 'Slim Tower (2*2*3)', '2,2,4': 'Slim Tower (2*2*4)' }[ABC.join(',')] || ABC.join('×') + ' Fully Functional Cuboid') : SH === 'dodecaft' ? 'Dodecahedron FT (n=' + NN + ')' : SH === 'octact' ? 'Octahedron CT (n=' + NN + ')' : SH === 'icosact' ? 'Icosahedron CT (n=' + NN + ')' : SH === 'dodecaet' ? (NN === 2 ? 'Big Chop' : 'Dodecahedron ET (n=' + NN + ')') : SH === 'icosaet' ? 'Icosahedron ET (n=' + NN + ')' : SH === 'dodeca' ? 'Dodecahedron FT-Deepcut (n=' + NN + ')' : SH === 'octa' ? 'Octahedron ET (n=' + NN + ')' : SH === 'tetra' ? (NN === 2 ? 'Pyramorphix' : 'Tetrahedron ET (n=' + NN + ')') : NN === 2 ? 'Little Chop' : NN === 3 ? 'Helicopter Cube' : 'Cube ET (n=' + NN + ')', moves: 'Moves', time: 'Time', best: 'Best', solved: 'SOLVED!', newRec: 'New best!', again: 'New game (F2)', locked: 'A piece is in the way - this prism is locked', detach: 'The turn would split the body (inner-face bonds break) - not possible', cover: 'A sticker face would touch an inner face - not possible', stuck: 'This layer jams at 90 degrees (only 180 degrees)', none: 'This piece has no free prism to turn', next: 'Next move', hintTxt: 'Drag empty space to rotate the view · drag a piece to turn its layer · ' + (SH === 'cuboidff' ? 'every axis goes through the middle of the layer; every layer turns by 90 degrees, a rectangular one deforms the shape and if the cells end up off the lattice the other layers jam (jumbling); a turn that splits the body in two (only inner-against-inner faces hold it together) is not possible' : SH === 'dodeca' || SH === 'dodecaft' ? 'turns of 72 degrees' : '180 degrees normally, ' + (JANG ? 'a ' + JANG + ' degree turn' : 'a turn that lines the cuts up') + ' deforms the shape'), scr: 'Scrambling...', free: 'Free prisms', wait: 'Computing solution...' };
   const SPN = { starft: ['정십이면체FT-starminx', 'Dodecahedron FT-starminx', '스타밍크스FT', 'Starminx FT'], starct: ['정십이면체CT', 'Dodecahedron CT', '스타밍크스CT', 'Starminx CT'], skewbult: ['정십이면체FT-skewb ultimate', 'Dodecahedron FT-skewb ultimate', '스큐브얼티밋', 'Skewb Ultimate'], qjdodeca: ['정십이면체FT-QJ', 'Dodecahedron FT-QJ', '큐제이', 'QJ Dodecahedron'], cubemix: ['정육면체FT-mixup', 'Cube FT-mixup', '믹스업큐브', 'Mixup Cube'], cubefisher: ['정육면체FT-fisher', 'Cube FT-fisher', '피셔큐브', 'Fisher Cube'], cubewindmill: ['정육면체FT-windmill', 'Cube FT-windmill', '윈드밀큐브', 'Windmill Cube'], cubemirror: ['정육면체FT-mirror', 'Cube FT-mirror', '미러큐브', 'Mirror Cube'], cubeaxis: ['정육면체CT-axis', 'Cube CT-axis', '액시스큐브', 'Axis Cube'], cubefused: ['정육면체CT-fused', 'Cube CT-fused', '퓨즈드큐브', 'Fused Cube'], cubeshared: ['정육면체CT-shared', 'Cube CT-shared', '쉐어드큐브', 'Shared Cube'] }[SH];          // the special solids; n = 2 (mixup / fisher cube: n = 3) is the named original
   const SPN0 = { starft: 2, starct: 2, skewbult: 2, qjdodeca: 2, cubemix: 3, cubefisher: 3, cubewindmill: 3, cubemirror: 3, cubeaxis: 3, cubefused: 3, cubeshared: 3 }[SH];
   if (SPN) {
@@ -35,7 +35,7 @@
   const G = { S: HC.create(NX, SH), moves: 0, time: 0, started: false, mode: 'play', vis: null, queue: [], auto: false, hint: null, msg: '', msgT: 0, animScr: lsGet('rubik_anim') !== '0', autoScr: lsGet('rubik_autoscr') !== '0', best: null, newRec: false, cheated: false };
   const V = { yaw: 0.6, pitch: 0.5, M: null, drag: null, cw: 0, ch: 0, dpr: 1, piece: null };
   const BEST_KEY = (SH === 'cubefused' ? 'cubefused_best_' + FZ + '_' : SH === 'cubeshared' ? 'cubeshared_best_' + NN + '_' + FZ + '_' : SH === 'ccclover' || SH === 'cccurvy' || SPN ? SH + '_best_' : SH === 'tetra' ? 'tetraet_best_' : SH === 'octa' ? 'octaet_best_' : SH === 'dodeca' ? 'dodecadc_best_' : SH === 'dodecaet' ? 'dodecaet_best_' : SH === 'icosaet' ? 'icosaet_best_' : SH === 'dodecaft' ? 'dodecaft_best_' : ISCUB ? SH + '_best_' + ABC.join('x') + '_' : SH === 'octact' ? 'octact_best_' : SH === 'icosact' ? 'icosact_best_' : 'heli_best_') + NN;
-  try { G.best = JSON.parse(lsGet(BEST_KEY) || 'null'); } catch (e) { G.best = null; }
+  try { G.best = JSON.parse(lsGet(BEST_KEY) || 'null'); if (G.best && !(G.best.moves > 0 && G.best.time > 0)) G.best = null; } catch (e) { G.best = null; }          // (0 moves or 0 time: not a real record)
   function say(t, s) { G.msg = t; G.msgT = (s || 2.4); }
   function setAuto(on) { G.auto = !!on; G.planShown = false; G.autoTotal = 0; if (!on) NT.plan(''); try { window.parent.postMessage({ rb: 'autoState', on: G.auto }, '*'); } catch (e) {} }
 
@@ -69,6 +69,7 @@
     const h0 = G.S.hist.length;
     const x0 = (G.vis && G.vis.live && G.vis.p === mv.p ? G.vis.x : 0) - mv.a;
     if (!HC.apply(G.S, mv)) { if (src === 'user') say(G.S.fail === 'detach' ? TX.detach : TX.locked); return false; }          // (a fully functional cuboid: the turn would cut a cell off)
+    G.hintWait = false;
     G.vis = { p: mv.p, set: set, x: x0, x0: x0, t: 0, dur: dur || 0.2 + 0.1 * Math.min(1, Math.abs(mv.a) / Math.PI), src: src };
     if (src === 'user' || src === 'nota') { G.moves++; G.started = true; }
     if (src !== 'scr' && src !== 'undo' && src !== 'cancel') { (G.done = G.done || []).push({ mv: mv, h0: h0 }); if (src !== 'redo') G.redo = []; }          // (undo / redo stacks)
@@ -119,13 +120,14 @@
       if (G.mode === 'scramble') G.mode = 'play';
       else if (G.mode === 'play') {
         if (G.hint) { G.hint.t += dt; if (G.hint.t >= 0.7) { const h = G.hint; G.hint = null; G.cheated = true; if (h.mv.ext) startMove(h.mv, 'hint', 0.35); else if (G.S.hist.length) { startMove(h.mv, 'hint', 0.35); G.S.hist.pop(); G.S.hist.pop(); } } }
+        else if (!G.auto && G.hintWait) askHint();
         else if (G.auto) { const nm = nextSolveMove(); if (!nm) { setAuto(false); checkSolved(); } else if (nm !== 'wait') { G.cheated = true; if (!G.planShown) { G.planShown = true; showPlan(); } if (!G.autoTotal) { let pl = null; try { const X = extSolver(); pl = X && X.plan ? X.plan(G.S) : null; } catch (e) {} G.autoTotal = pl ? pl.length : G.S.hist.length + 1; } const pc = window.RBNotation.pace(G.autoTotal, dt, nm.dur || 0.25); startMove(nm, 'auto', pc.dur); if (!nm.ext) { G.S.hist.pop(); G.S.hist.pop(); for (let b = 0; b < pc.burst; b++) { const n2 = nextSolveMove(); if (!n2 || n2 === 'wait') break; startMove(n2, 'auto', 0.001, ''); if (!n2.ext) { G.S.hist.pop(); G.S.hist.pop(); } } } else for (let b = 0; b < Math.max(nm.burst || 0, pc.burst); b++) { const n2 = nextSolveMove(); if (!n2 || n2 === 'wait') break; startMove(n2, 'auto', 0.001, ''); } } }
       }
     }
   }
   function newGame(opt) {
     opt = opt || {};
-    G.S = HC.create(NX, SH); NB = makeNB(G.S); NT.enable(!!NB, NB && NB.example); NT.clear(); G.done = []; G.redo = []; G.moves = 0; G.time = 0; G.started = false; G.vis = null; V.piece = null; G.queue = []; G.hint = null; G.cheated = false; G.newRec = false; setAuto(false);
+    G.S = HC.create(NX, SH); NB = makeNB(G.S); NT.enable(!!NB, NB && NB.example); NT.clear(); G.done = []; G.redo = []; G.moves = 0; G.time = 0; G.started = false; G.vis = null; V.piece = null; G.queue = []; G.hint = null; G.hintWait = false; G.cheated = false; G.newRec = false; setAuto(false);
     if (ISCUB ? !G.S.cfg.planes.length : NN < 2) { G.mode = 'solved'; return; }                    // n = 1: nothing is cut, the cube is solved at once
     const cnt = SPN && { starft: 1, starct: 1, skewbult: 1, qjdodeca: 1 }[SH] ? Math.min(140, { starft: 50, starct: 45, skewbult: 30, qjdodeca: 40 }[SH] + 15 * (NN - 2) + Math.floor(rnd() * 6)) : ISCUB ? Math.min(90, 12 + 3 * (ABC[0] + ABC[1] + ABC[2]) + Math.floor(rnd() * 6)) : Math.min(90, 22 + 7 * (NN - 3 < 0 ? 0 : NN - 3) + Math.floor(rnd() * 6));
     if (!G.autoScr) { G.mode = 'play'; return; }          // no automatic scramble: the player scrambles it; a solved state does not count before the first move
@@ -186,7 +188,7 @@
     pass(lv);
   }
   function layout() { V.dpr = window.devicePixelRatio || 1; V.cw = window.innerWidth; V.ch = window.innerHeight; cv.width = Math.floor(V.cw * V.dpr); cv.height = Math.floor(V.ch * V.dpr); }
-  function txt(s, x, y, size, color, align, bold) { ctx.font = (bold ? 'bold ' : '') + size + 'px system-ui, "Malgun Gothic", sans-serif'; ctx.textAlign = align || 'left'; ctx.textBaseline = 'middle'; ctx.fillStyle = color; ctx.fillText(s, x, y); }
+  function txt(s, x, y, size, color, align, bold) { ctx.font = (bold ? 'bold ' : '') + size + 'px system-ui, "Malgun Gothic", sans-serif'; ctx.textAlign = align || 'left'; ctx.textBaseline = 'middle'; ctx.fillStyle = color; ctx.fillText(s, x, y, V.cw * 0.98); }          // (a long hint is squeezed into a narrow window, not cut off)
 
   /* ---------- drawing ---------- */
   let btns = [], lastOut = [], freeSet = [];
@@ -289,7 +291,7 @@
     else if (!G.vis) { let n = 0; for (let p = 0; p < NP; p++) if (HC.isFree(G.S, p)) n++; if (n < NP) txt(TX.free + ': ' + n + ' / ' + NP, cw / 2, 70, 13, '#ffb86b', 'center'); }
     btns = [];
     { const can = G.mode === 'play' && !busy() && !G.hint, ub = window.RBNotation.undoBtns(ctx, 1, can && (G.done || []).length > 0, can && (G.redo || []).length > 0); ub.forEach((b) => btns.push({ x: b.x, y: b.y, w: b.w, h: b.h, act: function () { if (b.on) (b.id === 'undo' ? undo : redo)(); } })); }
-    { const parts = TX.hintTxt.split(' · '), h = Math.ceil(parts.length / 2); txt(parts.slice(0, h).join(' · '), cw / 2, ch - 30, 12, '#7d89a8', 'center'); txt(parts.slice(h).join(' · '), cw / 2, ch - 14, 12, '#7d89a8', 'center'); }
+    { const parts = TX.hintTxt.split(' · '), h = Math.ceil(parts.length / 2), bot = ch - NT.height(); txt(parts.slice(0, h).join(' · '), cw / 2, bot - 30, 12, '#7d89a8', 'center'); txt(parts.slice(h).join(' · '), cw / 2, bot - 14, 12, '#7d89a8', 'center'); }
     if (G.mode === 'solved') {
       const pw = Math.min(360, cw - 40), px = cw / 2 - pw / 2, py = ch * 0.5 - 70;
       ctx.fillStyle = 'rgba(8,12,22,.92)'; ctx.fillRect(px, py, pw, 150); ctx.strokeStyle = '#ffd23c'; ctx.lineWidth = 2; ctx.strokeRect(px, py, pw, 150); ctx.lineWidth = 1;
@@ -332,6 +334,7 @@
     return { p: bestP, cand: m, t: bt };
   }
   cv.addEventListener('pointerdown', function (e) {
+    if (e.isPrimary === false) return;          // (a second finger would leave the first finger's layer hanging half turned)
     const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
     for (const b of btns) if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) { b.act(); return; }
     try { cv.setPointerCapture(e.pointerId); } catch (z) {}
@@ -340,6 +343,7 @@
     else { V.piece = null; V.drag = { x: e.clientX, y: e.clientY }; }
   });
   cv.addEventListener('pointermove', function (e) {
+    if (e.isPrimary === false) return;
     if (V.drag) { turnView((e.clientX - V.drag.x) * 0.006, (e.clientY - V.drag.y) * 0.005); V.drag.x = e.clientX; V.drag.y = e.clientY; return; }
     const pc = V.piece; if (!pc) return;
     const r = cv.getBoundingClientRect(), dx = e.clientX - r.left - pc.x0, dy = e.clientY - r.top - pc.y0;
@@ -366,6 +370,7 @@
     G.vis = { p: pc.p, set: pc.set, x: xx, x0: 0, t: 0, dur: 0.2, live: true, src: 'user' };
   });
   function endDrag(e) {
+    if (e && e.isPrimary === false) return;
     V.drag = null;
     const pc = V.piece; V.piece = null;
     if (!pc || pc.p === undefined || !G.vis || !G.vis.live) return;
@@ -374,9 +379,9 @@
     if (Math.abs(a) < 1e-9) { const v = G.vis; v.live = false; v.x0 = v.x; v.t = 0; v.src = 'cancel'; return; }
     if (!startMove({ p: pc.p, a: a }, 'user')) G.vis = null;
   }
-  cv.addEventListener('pointerup', endDrag); cv.addEventListener('pointercancel', function () { endDrag(null); });
+  cv.addEventListener('pointerup', endDrag); cv.addEventListener('pointercancel', function (e) { if (e.isPrimary !== false) endDrag(null); });
   window.addEventListener('keydown', function (e) {
-    if (e.code === 'KeyU' || e.code === 'Backspace' || (e.ctrlKey && e.code === 'KeyZ' && !e.shiftKey)) { e.preventDefault(); undo(); }
+    if (((e.code === 'KeyU' || e.code === 'Backspace') && !e.ctrlKey && !e.altKey && !e.metaKey) || (e.ctrlKey && e.code === 'KeyZ' && !e.shiftKey)) { e.preventDefault(); undo(); }
     else if (e.code === 'KeyY' && e.ctrlKey || e.code === 'KeyZ' && e.ctrlKey && e.shiftKey) { e.preventDefault(); redo(); }
     else if (e.code === 'Space' || e.code === 'Enter') { if (G.mode === 'solved') { e.preventDefault(); newGame(); } }
   });
@@ -404,7 +409,11 @@
   window.toggleNotation = function () { return NB ? NT.toggleInput() : false; };
   window.runNotation = runNotation;
   window.__nb = function () { return NB; };
-  window.giveHint = function () { if (G.mode !== 'play' || busy() || G.vis || G.hint) return; const nm = nextSolveMove(); if (!nm || nm === 'wait') return; G.hint = { t: 0, mv: nm }; };
+  window.giveHint = function () { if (G.mode !== 'play' || busy() || G.vis || G.hint) return; setAuto(false); G.hintWait = true; askHint(); };
+  function askHint() {          // a solver still preparing answers 'wait': ask again every frame until it has the move
+    const nm = nextSolveMove(); if (nm === 'wait') { say(TX.wait, 0.3); return; }
+    G.hintWait = false; G.msgT = 0; if (nm) G.hint = { t: 0, mv: nm };
+  }
   window.toggleScrambleAnim = function () { G.animScr = !G.animScr; lsSet('rubik_anim', G.animScr ? '1' : '0'); return G.animScr; };
   window.getScrambleAnim = function () { return G.animScr; };
   window.toggleAutoScramble = function () { G.autoScr = !G.autoScr; lsSet('rubik_autoscr', G.autoScr ? '1' : '0'); return G.autoScr; };

@@ -136,6 +136,7 @@
   cv.addEventListener('contextmenu', function (e) { e.preventDefault(); });
   cv.addEventListener('pointerdown', function (e) {
     if (C.won || !lay) return;
+    if (e.button !== 0 && e.button !== 2) return;
     var p = pt(e), i = cellAt(p.x, p.y, false);
     if (i < 0) return;
     e.preventDefault();

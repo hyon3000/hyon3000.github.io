@@ -99,6 +99,7 @@ button:disabled{opacity:.45;cursor:default}
 <div id="ghost" class="card"></div>
 <div id="note"></div>
 <script src="link.js"></script>
+<script src="newgame-ask.js"></script>
 <script src="gostop-core.js"></script>
 <script src="cardface.js"></script>
 <script>
@@ -119,7 +120,7 @@ var TXT = {
   bak: { gwang: ['Gwang-bak x2', '광박 x2'], pi: ['Pi-bak x2', '피박 x2'], meong: ['Meong-bak x2', '멍박 x2'], go: ['Go-bak x2', '고박 x2'] },
   total: ['Result', '결과'], ppeok3: ['Three ppeok in a row: instant win (10)', '3연뻑: 즉시 승리 (10점)'], chong: ['Chongtong: four of a month in the first hand, instant win (10)', '총통: 처음 패에 같은 달 4장, 즉시 승리 (10점)'], carryT: ['Nagari carry-over', '나가리 이월'], cupPi: ['Sep cup counts as: Double junk (tap to switch)', '9월 술잔: 쌍피로 계산 (누르면 변경)'], cupAn: ['Sep cup counts as: Animal (tap to switch)', '9월 술잔: 열끗으로 계산 (누르면 변경)'], newg: ['New game', '새 게임'], close: ['Close', '닫기'],
   session: ['Session', '누적'], wlose: ['W-L-D', '승-패-무'],
-  ev: { ppeok: ['Ppeok!', '뻑!'], jjok: ['Jjok!', '쪽!'], ttadak: ['Ttadak!', '따닥!'], sweep: ['Sweep!', '싹쓸이!'], bomb: ['Bomb!', '폭탄!'], shake: ['Shake! x2', '흔들기! x2'], eat: ['Ppeok eaten', '뻑 먹기'], selfeat: ['Self-ppeok!', '자뻑!'], go: ['Go %1!', '%1고!'] },
+  ev: { ppeok: ['Ppeok!', '뻑!'], jjok: ['Jjok!', '쪽!'], ttadak: ['Ttadak!', '따닥!'], sweep: ['Sweep!', '싹쓸이!'], bomb: ['Bomb!', '폭탄!'], shake: ['Shake! x2', '흔들기! x2'], eat: ['Ppeok eaten', '뻑 먹기'], stack: ['Stack taken', '바닥 3장 먹기'], selfeat: ['Self-ppeok!', '자뻑!'], go: ['Go %1!', '%1고!'] },
   pwho: ['Last: ', '직전: '], played: ['hand', '낸 패'], flipped: ['stock', '뒤집은 패'], stolen: ['took a junk card', '피 한 장 가져옴'],
   labels: ['Labels', '라벨'],
   totalT: ['TOTAL', '누적'], tw: ['W', '승'], tl: ['L', '패'], td: ['D', '무'], tvc: ['vs Computer', '컴퓨터전'], ton: ['Online', '온라인'], resetQ: ['Reset the TOTAL of this mode?', '이 모드의 누적 기록을 지울까요?'],
@@ -137,9 +138,10 @@ var CLS = GS.CLS, SUB = GS.SUB, mon = GS.mon;
 
 /* ---------- controller state ---------- */
 var S = null, mode = 'idle', me = 0, link = null, autoOn = false, hintObj = null, pendingHint = false, sel = -1, timer = 0, gen = 0, speed = 1, fast = false;
-var gid = 0, nextFirst = -1, carry = 1, firstP = -1, notice = '', stats = { w: 0, l: 0, d: 0, pts: 0 }, snaps = [], resShown = false, toastTimer = 0, pairing = false, drag = null;
+var gid = 0, nextFirst = -1, carry = 1, firstP = -1, notice = '', stats = { w: 0, l: 0, d: 0, pts: 0 }, snaps = [], resShown = false, toastTimer = 0, pairing = false, drag = null, resumeAI = false, tallied = false;
 var local = /[?&]ai=1/.test(location.search);
 function D(ms) { return fast ? 0 : ms * speed; }
+var ask = NewGameAsk({ link: function () { return mode === 'online' ? link : null; }, gid: function () { return gid; }, live: function () { return !!S && S.phase !== 'over'; }, start: function () { hostNew(); } });
 
 /* ---------- cumulative TOTAL (signed points + W/L/D), kept per mode in localStorage ---------- */
 var TOT_KEY = 'card_gostop_total_v1';
@@ -163,7 +165,7 @@ function totHTML() {
 function rndSeed() { return (Math.random() * 4294967296) >>> 0; }
 function pickFirst() { return nextFirst >= 0 ? nextFirst : (Math.random() < 0.5 ? 0 : 1); }   /* winner of the last game goes first; after a Nagari the same player again */
 function initGame(seed, first, g, cr) {
-  S = GS.newState(seed, first, cr || 1); gid = g; hintObj = null; sel = -1; resShown = false; snaps = []; notice = '';
+  S = GS.newState(seed, first, cr || 1); gid = g; hintObj = null; sel = -1; resShown = false; snaps = []; notice = ''; tallied = false; ask.reset();
   $('res').style.display = 'none'; $('gsbox').style.display = 'none';
   snapNow(); render(); if (S.phase === 'over') onOver(); kick();
 }
@@ -172,24 +174,26 @@ function newLocal() { initGame(rndSeed(), pickFirst(), gid + 1, carry); }
 function hostNew() { var seed = rndSeed(), first = pickFirst(), g = gid + 1; if (link) link.send({ t: 'new', seed: seed, first: first, gid: g, carry: carry }); initGame(seed, first, g, carry); }
 function startAI() {
   if (link) { var l = link; link = null; try { l.close(); } catch (e) {} }
-  pairing = false; mode = 'ai'; me = 0; nextFirst = -1; carry = 1; newLocal();
+  pairing = false; resumeAI = false; ask.reset(); mode = 'ai'; me = 0; nextFirst = -1; carry = 1; newLocal();
 }
 function startOnline() {
   if (typeof BoardLink === 'undefined') return;
   if (link) { var l = link; link = null; try { l.close(); } catch (e) {} }
+  if (mode === 'ai') resumeAI = true;
+  ask.reset();
   mode = 'idle'; pairing = true; clearTimeout(timer); gen++; render();
   BoardLink.pair({
-    onOpen: function (l) { pairing = false; link = l; mode = 'online'; me = l.isHost ? 0 : 1; nextFirst = -1; carry = 1; S = null; notice = T('waitHost'); resShown = false; $('res').style.display = 'none'; render(); if (l.isHost) hostNew(); },
+    onOpen: function (l) { pairing = false; resumeAI = false; link = l; mode = 'online'; me = l.isHost ? 0 : 1; nextFirst = -1; carry = 1; S = null; notice = T('waitHost'); resShown = false; $('res').style.display = 'none'; render(); if (l.isHost) hostNew(); },
     onMessage: onMsg,
-    onClose: function () { if (mode !== 'online') return; if (S && S.phase !== 'over' && !S.counted && S.hands[0].length <= 7 && S.hands[1].length <= 7) { S.counted = true; var pv = GS.settle(S, me); stats.w++; addResult(pv.pts, 'w'); } link = null; mode = 'idle'; clearTimeout(timer); gen++; autoOn = autoOn; notice = T('disc'); render(); setTimeout(startOnline, 0); },
-    onCancel: function () { pairing = false; render(); },
+    onClose: function () { if (mode !== 'online') return; ask.reset(); if (S && S.phase !== 'over' && !S.counted && S.hands[0].length <= 7 && S.hands[1].length <= 7) { S.counted = true; var pv = GS.settle(S, me); stats.w++; addResult(pv.pts, 'w'); } link = null; mode = 'idle'; clearTimeout(timer); gen++; autoOn = autoOn; notice = T('disc'); render(); setTimeout(startOnline, 0); },
+    onCancel: function () { pairing = false; if (resumeAI) { resumeAI = false; mode = 'ai'; } else S = null; render(); kick(); },
     onAI: startAI
   });
 }
 function onMsg(d) {
-  if (mode !== 'online' || !d) return;
+  if (mode !== 'online' || !d || ask.message(d)) return;
   if (d.t === 'new') { if (link && !link.isHost) { nextFirst = -1; carry = 1; initGame(d.seed >>> 0, d.first, d.gid, d.carry); } }
-  else if (d.t === 'req') { if (link && link.isHost && d.gid >= gid) hostNew(); }
+  else if (d.t === 'req') { if (link && link.isHost && d.gid >= gid && (!S || S.phase === 'over')) hostNew(); }
   else if (d.t === 'a') {
     if (!S || S.phase === 'over' || S.turn === me || d.n !== S.n || !GS.apply(S, d.a)) { notice = T('desync'); render(); return; }
     afterAct(d.a);
@@ -220,9 +224,12 @@ function afterAct(a) {
 function T0(x) { var t = TXT.ev[x.k]; return t ? t[KO ? 1 : 0].replace('%1', x.x) : ''; }
 function toast(t) { var e = $('toast'); e.textContent = t; e.classList.remove('show'); void e.offsetWidth; e.classList.add('show'); }
 function onOver() {
-  if (S.counted) return; S.counted = true;
+  if (S.counted) return; S.counted = true; ask.reset();
   var r = S.result; if (r.draw) { nextFirst = S.first; carry = (S.carry || 1) * 2; } else { nextFirst = r.winner; carry = 1; }
-  if (r.draw) { stats.d++; addResult(0, 'd'); } else if (r.winner === me) { stats.w++; stats.pts += r.pts; addResult(r.pts, 'w'); } else { stats.l++; stats.pts -= r.pts; addResult(-r.pts, 'l'); }
+  if (!tallied) {   /* a game replayed with Undo is counted once */
+    tallied = true;
+    if (r.draw) { stats.d++; addResult(0, 'd'); } else if (r.winner === me) { stats.w++; stats.pts += r.pts; addResult(r.pts, 'w'); } else { stats.l++; stats.pts -= r.pts; addResult(-r.pts, 'l'); }
+  }
   if (!fast) showResult();
 }
 function kick() {
@@ -244,9 +251,10 @@ function kick() {
 }
 
 /* ---------- public API (called by the shell) ---------- */
-function newGame(auto) {
+function newGame(auto) {          // auto: started by auto-play itself
+  if (!auto && autoOn) toggleAuto();      // New Game turns auto-play off
   if (mode === 'ai') { newLocal(); }
-  else if (mode === 'online' && link) { if (link.isHost) hostNew(); else link.send({ t: 'req', gid: gid }); }
+  else if (mode === 'online' && link) { if (ask.request()) return; if (link.isHost) hostNew(); else link.send({ t: 'req', gid: gid }); }
   else if (!auto) startOnline();
 }
 function undo() {
@@ -288,7 +296,7 @@ function tapField(id) {
   else if (S.phase === 'play' && sel >= 0 && mon(id) === mon(sel)) act({ type: 'play', card: sel });
 }
 $('mhand').addEventListener('pointerdown', function (e) {
-  var el = e.target.closest('.card'); if (!el || !myAction() || S.phase !== 'play') return;
+  var el = e.target.closest('.card'); if (e.button > 0 || !el || !myAction() || S.phase !== 'play') return;
   var id = +el.dataset.id; drag = { id: id, x: e.clientX, y: e.clientY, moved: false, pid: e.pointerId };
   try { $('mhand').setPointerCapture(e.pointerId); } catch (x) {}
 });
@@ -331,7 +339,7 @@ $('ctrl').addEventListener('click', function (e) {
 function card(id, cls) { return '<div class="card ' + (cls || '') + '" data-id="' + id + '">' + CardFace.svg(id) + '</div>'; }
 function capHTML(p) {
   var cap = S ? S.cap[p].slice().sort(function (a, b) { return a - b; }) : [], g = { G: [], A: [], R: [], J: [] };
-  cap.forEach(function (id) { g[CLS[id]].push(id); });
+  cap.forEach(function (id) { g[id === GS.CUP && S.cupLock ? 'J' : CLS[id]].push(id); });
   var rowW = Math.max(120, ($('app').clientWidth - 12) * (wide() ? 0.36 : 1) - 6), mw = parseFloat(document.documentElement.style.getPropertyValue('--mw')) || 24, mh = mw * 1.55;
   var step = Math.max(4, Math.min(mw * 0.85, (rowW - 3 * mw - 14) / 21)), step2 = Math.max(4, Math.min(mw * 0.85, (rowW - mw) / 23));
   var news = S && S.cur ? S.cur.got : [];
@@ -423,7 +431,7 @@ function render() {
     GS.bombable(S, me).forEach(function (mm) { acts += '<button class="pri' + (hintObj && hintObj.type === 'bomb' ? ' hint' : '') + '" data-k="bomb" data-m="' + mm + '">' + T('bomb', mm + 1) + '</button>'; });
     GS.shakable(S, me).forEach(function (mm) { acts += '<button class="pri' + (hintObj && hintObj.type === 'shake' ? ' hint' : '') + '" data-k="shake" data-m="' + mm + '">' + T('shake', mm + 1) + '</button>'; });
    }
-    if (S.cap[me].indexOf(GS.CUP) >= 0) acts += '<button data-k="cup">' + T(GS.scoreOf(S, me).cupPi ? 'cupPi' : 'cupAn') + '</button>';
+    if (S.cap[me].indexOf(GS.CUP) >= 0 && !S.cupLock) acts += '<button data-k="cup">' + T(GS.scoreOf(S, me).cupPi ? 'cupPi' : 'cupAn') + '</button>';
     if (S.phase === 'play' && S.skips[me] > 0) acts += '<button data-k="skip"' + (hintObj && hintObj.type === 'skip' ? ' class="hint"' : '') + '>' + T('skip') + ' (' + S.skips[me] + ')</button>';
   }
   $('acts').innerHTML = acts;
@@ -484,7 +492,7 @@ function fastRun(n, opts) {
   }
   fast = false; autoOn = oldAuto; render(); kick(); return res;
 }
-function newLocalSilent(seed) { S = GS.newState(seed != null ? seed >>> 0 : rndSeed(), pickFirst(), carry); gid++; S.counted = false; snaps = []; }
+function newLocalSilent(seed) { S = GS.newState(seed != null ? seed >>> 0 : rndSeed(), pickFirst(), carry); gid++; S.counted = false; tallied = false; snaps = []; }
 window.newGame = function () { newGame(); };
 window.undo = undo;
 window.giveHint = giveHint;

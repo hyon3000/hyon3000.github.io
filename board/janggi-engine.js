@@ -8,7 +8,8 @@
   'use strict';
   var base = (function () { var s = document.currentScript && document.currentScript.src; return s ? s.replace(/[^\/]*$/, '') : ''; })();
   var J = window.Janggi;
-  var LV = { 1: { ms: 200, depth: 2, noise: 70 }, 2: { ms: 800, depth: 99, noise: 0 }, 3: { ms: 4000, depth: 99, noise: 0 } };
+  var LV = { 1: { ms: 200, depth: 2, noise: 70 }, 2: { ms: 800, depth: 99, noise: 0, nodes: 2500000 }, 3: { ms: 4000, depth: 99, noise: 0 } };
+  // nodes: Normal keeps the strength it had with the slower JavaScript search (about 2.5 million positions in 0.8 s)
   var worker = null, failed = false, seq = 0, pend = {};
 
   function setStatus(s) { try { if (window.onEngineStatus) window.onEngineStatus(s); } catch (e) {} }
@@ -63,7 +64,7 @@
         if (m.type === 'move') { fn.last = { ms: m.ms, depth: m.depth, nodes: m.nodes, eval: m.eval }; resolve({ m: m.m }); }
         else resolve({ m: fallbackMove(state) });
       };
-      worker.postMessage({ id: id, rows: state.rows, turn: state.turn, moves: state.moves, ms: lv.ms, maxDepth: lv.depth, noise: lv.noise });
+      worker.postMessage({ id: id, rows: state.rows, turn: state.turn, moves: state.moves, ms: lv.ms, maxDepth: lv.depth, noise: lv.noise, maxNodes: lv.nodes || 0 });
     });
   }
   fn.mode = 'loading'; fn.cancel = cancel; fn.warm = start; fn.last = null;

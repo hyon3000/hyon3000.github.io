@@ -355,6 +355,7 @@
     }
     return {
       enable: (on, ex) => { enabled = !!on; if (ex) inp.placeholder = (KO ? '예: ' : 'e.g. ') + ex; draw(); }, clear: () => { log.length = 0; planTxt = ''; rawTxt = rawTxt === null ? null : ''; draw(); }, raw: (t) => { rawTxt = t; draw(); }, push: push, plan: (t) => { planTxt = t || ''; draw(); },
+      height: () => (el.style.display === 'none' ? 0 : el.offsetHeight),          // (the panel lies over the bottom of the canvas)
       toggleInput: () => { inputOn = !inputOn; draw(); if (inputOn) inp.focus(); return inputOn; }, inputOn: () => inputOn, error: (t) => { err.textContent = t || ''; },
     };
   }

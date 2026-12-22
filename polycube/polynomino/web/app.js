@@ -261,7 +261,10 @@ function clearPointer(pointerId, clientX, clientY) {
   normalizeTouchFlagsAfterPointerLoss();
 }
 
-canvas.addEventListener("pointerup", (event) => clearPointer(event.pointerId, event.clientX, event.clientY));
+canvas.addEventListener("pointerup", (event) => {
+  if (state.touchIds.get(event.pointerId) === 0 && touchs[0].flag === 1) handleTouches();   // a tap released before the next frame still counts
+  clearPointer(event.pointerId, event.clientX, event.clientY);
+});
 canvas.addEventListener("pointercancel", (event) => clearPointer(event.pointerId, event.clientX, event.clientY));
 
 // Keyboard
@@ -302,7 +305,9 @@ function _isMoveKey(code) { return code === "ArrowLeft" || code === "ArrowRight"
 
 window.addEventListener("keydown", (event) => {
   const code = event.code;
-  if (_isRotKey(code)) {
+  if (event.ctrlKey || event.altKey || event.metaKey) return;   // browser shortcuts are not moves
+  if (event.repeat && (code === "ShiftLeft" || code === "ShiftRight")) return;   // one hold per press
+  if (_isRotKey(code) || code === "Enter") {   // rotation and hard drop: once per press (also when auto-repeat sends keyup+keydown pairs)
     if (_rotTicket['_t' + code]) { clearTimeout(_rotTicket['_t' + code]); _rotTicket['_t' + code] = 0; }
     if (_rotTicket[code] !== false) {
       _rotTicket[code] = false;
@@ -334,8 +339,15 @@ window.addEventListener("keyup", (event) => {
   } else {
     if (_keyRepeatTimers[code]) { clearTimeout(_keyRepeatTimers[code]); clearInterval(_keyRepeatTimers[code]); delete _keyRepeatTimers[code]; }
   }
-  if (_isRotKey(code)) _rotTicket['_t' + code] = setTimeout(() => { _rotTicket[code] = true; }, 15);
+  if (_isRotKey(code) || code === "Enter") _rotTicket['_t' + code] = setTimeout(() => { _rotTicket[code] = true; }, 15);
   if (code === "Space") state.vkspace2 = false;
+});
+
+// the keyup never arrives once the window has lost the focus: release the held keys
+window.addEventListener("blur", () => {
+  for (const code in _keyRepeatTimers) { clearTimeout(_keyRepeatTimers[code]); clearInterval(_keyRepeatTimers[code]); delete _keyRepeatTimers[code]; }
+  for (const code in _rotTicket) if (!code.startsWith('_t')) _rotTicket[code] = true;
+  state.vkspace2 = false;
 });
 
 // Resize
@@ -1400,13 +1412,16 @@ function settleBoard(totalTline) {
   return compactLines;
 }
 
-function removeline() {
-  if (state.spinlock > 0) state.spinlock -= 1;
-  if (state.hideblock > 0) state.hideblock -= 1;
-  if (state.hidenext > 0) state.hidenext -= 1;
-  if (state.speedup > 0) state.speedup -= 1;
-  if (state.speeddown > 0) state.speeddown -= 1;
-  if (state.holdlock > 0) state.holdlock -= 1;
+// the item timers count pieces: one tick per locked piece. The re-check after a line clear (cascade) is the same piece and does not tick.
+function removeline(cascade) {
+  if (!cascade) {
+    if (state.spinlock > 0) state.spinlock -= 1;
+    if (state.hideblock > 0) state.hideblock -= 1;
+    if (state.hidenext > 0) state.hidenext -= 1;
+    if (state.speedup > 0) state.speedup -= 1;
+    if (state.speeddown > 0) state.speeddown -= 1;
+    if (state.holdlock > 0) state.holdlock -= 1;
+  }
 
   let filledline = 0;
   let totalTline = 0;
@@ -1420,7 +1435,7 @@ function removeline() {
 
   filledline += settleBoard(totalTline);
 
-  if (filledline !== 0) filledline += removeline();
+  if (filledline !== 0) filledline += removeline(true);
   return filledline;
 }
 
@@ -3406,6 +3421,7 @@ function aiPressKey(act) {
 function aiExec(act) { return aiPressKey(act); }
 
 function aiTick() {
+  if (ai.loading && state.goverflg) { aiStop(); return; }   // the game ended while the model was loading: the next game starts without auto-solve
   if (!ai.on || !state.ready) return;
   if (state.startscreen || state.goverflg) {
     if (!ai.autoRestart) { aiStop(); return; }          // auto-solve ends with the game
@@ -3474,7 +3490,9 @@ function aiEnsureModel(cb) {
 function aiStart() {
   if (ai.on || ai.loading || !aiIsRunning() || !window.PolyAI) return;
   ai.loading = true; aiUpdateHud();
+  const gen = ai.loadGen = (ai.loadGen || 0) + 1;
   aiEnsureModel((ok) => {
+    if (gen !== ai.loadGen || !ai.loading) return;                                      // stopped (or restarted) while loading
     ai.loading = false;
     if (!ok || !aiIsRunning()) { aiUpdateHud(); return; }   // no model, or the game ended while loading
     ai.on = true; ai.plan = null; ai.piece = null; ai.overAt = 0; ai.beliefValid = false; ai.lastAct = now(); ai.h = null; ai.snap = null; ai.gen = null;
@@ -3482,7 +3500,7 @@ function aiStart() {
     aiUpdateHud();
   });
 }
-function aiToggle() { if (ai.on) aiStop(); else aiStart(); }
+function aiToggle() { if (ai.on || ai.loading) aiStop(); else aiStart(); }
 
 window.PolyAIControl = { toggle: aiToggle, start: aiStart, stop: aiStop, isOn: () => ai.on };
 // shell integration (Cheat > Solve Automatically): see ../autosolve-bridge.js
@@ -3490,6 +3508,7 @@ if (window.PolyAutoSolve) {
   window.PolyAutoSolve.register({ dim: 2, isRunning: aiIsRunning, isSolving: () => ai.on || ai.loading, start: aiStart, stop: aiStop });
 }
 window.addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.altKey || e.metaKey) return;
   if ((e.code === 'KeyA' && !e.repeat) || (e.code === 'F3' && !e.repeat)) { if (e.code === 'F3') e.preventDefault(); aiToggle(); }
 });
 // test/debug hook (not used by the game itself)

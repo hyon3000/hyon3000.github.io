@@ -1,4 +1,4 @@
-// Shared helpers of the two Bubble Shooter versions (line font forked from the Atari / Polycube games, bubble drawing, colour rules).
+// Shared helpers of the two Bubble Shooter versions (line font adapted from the Polycube game, bubble drawing, colour rules).
 (function () {
 function drawLineChar(ctx, x, y, scale, char, color) {
   ctx.strokeStyle = color;
@@ -114,7 +114,12 @@ function drawLineStringCentered(ctx, cx, y, scale, str, color) {
     ctx.restore();
   }
   function loadTexture(i) { return new Promise(function (res) { const s = (window.TEXTURE_DATA_URLS || [])[i]; if (!s) { res(null); return; } const im = new Image(); im.onload = function () { res(im); }; im.onerror = function () { res(null); }; im.src = s; }); }
-  function loadStartBg() { return new Promise(function (res) { if (!window.ATARI_START_BG) { res(null); return; } const im = new Image(); im.onload = function () { res(im); }; im.onerror = function () { res(null); }; im.src = window.ATARI_START_BG; }); }
+  function loadStartBg() { return new Promise(function (res) { if (!window.START_BG_URL) { res(null); return; } const im = new Image(); im.onload = function () { res(im); }; im.onerror = function () { res(null); }; im.src = window.START_BG_URL; }); }
   const KO = /^ko/i.test(navigator.language || 'ko');
-  window.BO = { KO: KO, COLORS: COLORS, numColors: numColors, missLimit: missLimit, drawBubble: drawBubble, drawMark: drawMark, loadTexture: loadTexture, loadStartBg: loadStartBg, drawLineString: drawLineString, drawLineStringCentered: drawLineStringCentered };
+  // WASM core of the shot search (bubble-wasm.js, source in wasm-src/): wasm() is null until it is compiled, and for good where that is not possible; the JavaScript search is used then.
+  let core = null;
+  try { if (window.BUBBLE_WASM) WebAssembly.instantiate(Uint8Array.from(atob(window.BUBBLE_WASM), function (ch) { return ch.charCodeAt(0); })).then(function (r) { core = r.instance.exports; }, function () {}); } catch (e) {}
+  function wasm() { return core; }
+  function wasmFailed() { core = null; }
+  window.BO = { wasm: wasm, wasmFailed: wasmFailed, KO: KO, COLORS: COLORS, numColors: numColors, missLimit: missLimit, drawBubble: drawBubble, drawMark: drawMark, loadTexture: loadTexture, loadStartBg: loadStartBg, drawLineString: drawLineString, drawLineStringCentered: drawLineStringCentered };
 })();

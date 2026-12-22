@@ -90,25 +90,29 @@ function onPress(k) {          // menu / map navigation on key press (human only
   else if (G.mode === 'over') { if (k === 'jump') startGame(false); }
   else if (G.mode === 'map') { if (k === 'left' || k === 'right' || k === 'up' || k === 'down') moveSel(k); else if (k === 'jump') enterLevel(G.sel); }
 }
+// letters typed through an IME (Korean) or another script are read by the key's position
+function keyOf(e) { return /^Key[A-Z]$/.test(e.code) && (e.key === 'Process' || (e.key.length === 1 && e.key.charCodeAt(0) > 127)) ? e.code.charAt(3).toLowerCase() : e.key; }
 window.addEventListener('keydown', function (e) {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
-  if (/^F[2345]$/.test(e.key)) { if (embedded()) return; e.preventDefault(); if (e.key === 'F2') window.newGame(); else if (e.key === 'F3') window.toggleAuto(); else if (e.key === 'F4') window.giveHint(); return; }
+  if (/^F[234]$/.test(e.key)) { if (embedded()) return; e.preventDefault(); if (e.key === 'F2') window.newGame(); else if (e.key === 'F3') window.toggleAuto(); else if (e.key === 'F4') window.giveHint(); return; }
   actx();
-  var km = KEYMAP[e.key], k = km ? km[0] : null;
-  if (e.key === 't' || e.key === 'T') { e.preventDefault(); window.openSelect(); return; }
+  var key = keyOf(e), km = KEYMAP[key], k = km ? km[0] : null;
+  if (e.repeat && /^(t|n|p|m|h|Escape|Enter)$/i.test(key)) { e.preventDefault(); return; }   // a held key must not keep toggling
   if (e.key === 'Backspace') { e.preventDefault(); window.toMap(); return; }
-  if (e.key === 'n' || e.key === 'N') { e.preventDefault(); window.openSuper(); return; }
-  if (e.key === 'Escape' && G.mode === 'sbrowse') { e.preventDefault(); closeSuper(); return; }
-  if (e.key === 'Escape' && G.mode === 'select') { e.preventDefault(); closeSelect(); return; }
-  if (e.key === 'p' || e.key === 'P' || e.key === 'Escape') { e.preventDefault(); togglePause(); return; }
-  if (e.key === 'm' || e.key === 'M') { window.toggleSound(); return; }
-  if (e.key === 'h' || e.key === 'H') { window.giveHint(); return; }
-  if (e.key === 'Enter') { e.preventDefault(); onPress('jump'); return; }
-  if (k) { e.preventDefault(); if (!e.repeat) onPress(k); press('human', k, true); if (!keyDown[e.key]) { keyDown[e.key] = 1; padLight(km[1], true); } }
+  if (key === 't' || key === 'T') { e.preventDefault(); window.openSelect(); return; }
+  if (key === 'n' || key === 'N') { e.preventDefault(); window.openSuper(); return; }
+  if (key === 'Escape' && G.mode === 'sbrowse') { e.preventDefault(); closeSuper(); return; }
+  if (key === 'Escape' && G.mode === 'select') { e.preventDefault(); closeSelect(); return; }
+  if (key === 'p' || key === 'P' || key === 'Escape') { e.preventDefault(); togglePause(); return; }
+  if (key === 'm' || key === 'M') { window.toggleSound(); return; }
+  if (key === 'h' || key === 'H') { window.giveHint(); return; }
+  if (key === 'Enter') { e.preventDefault(); onPress('jump'); return; }
+  if (k) { e.preventDefault(); if (!e.repeat) onPress(k); press('human', k, true); var id = e.code || e.key; if (!keyDown[id]) { keyDown[id] = km; padLight(km[1], true); } }
 });
-window.addEventListener('keyup', function (e) { var km = KEYMAP[e.key]; if (km) { e.preventDefault(); if (keyDown[e.key]) { keyDown[e.key] = 0; padLight(km[1], false); } humanRefresh(); } });
-function humanRefresh() { var d = {}; for (var key in keyDown) if (keyDown[key]) d[KEYMAP[key][0]] = true; held.human = d; }
-window.addEventListener('blur', function () { clearHeld('human'); clearHeld('touch'); for (var kk in keyDown) if (keyDown[kk]) { keyDown[kk] = 0; padLight(KEYMAP[kk][1], false); } releaseAllTouch(); });
+// held keys are tracked by the physical key: e.key changes with Shift / IME between press and release
+window.addEventListener('keyup', function (e) { var id = e.code || e.key, km = keyDown[id]; if (km || KEYMAP[keyOf(e)]) { e.preventDefault(); if (km) { keyDown[id] = 0; padLight(km[1], false); } humanRefresh(); } });
+function humanRefresh() { var d = {}; for (var id in keyDown) if (keyDown[id]) d[keyDown[id][0]] = true; held.human = d; }
+window.addEventListener('blur', function () { clearHeld('human'); clearHeld('touch'); for (var kk in keyDown) if (keyDown[kk]) { padLight(keyDown[kk][1], false); keyDown[kk] = 0; } releaseAllTouch(); });
 cv.addEventListener('pointerdown', function (e) {
   actx(); try { cv.focus(); } catch (x) {}
   var rr = cv.getBoundingClientRect(), qx = (e.clientX - rr.left) / rr.width * VW, qy = (e.clientY - rr.top) / rr.height * VH;
@@ -195,7 +199,7 @@ function nodeById(id) { for (var k = 0; k < G.map.nodes.length; k++) if (G.map.n
 // ---- progress save: stored per seed in localStorage (always in try/catch)
 function saveKey(seed) { return 'shapeworld.save.' + seed; }
 function saveProg() {   // the whole resumable state: cleared stages / worlds, secret routes, current world, map position, lives, score, coins
-  if (!G.sm || !G.prog) return;
+  if (!G.sm || !G.prog || G.mode === 'start' || G.mode === 'over') return;   // no run is loaded on the title screen, and a finished run must not overwrite what keepClearedWorlds() / clearSave() left
   try {
     G.prog.carry = G.carry || null; G.prog.lives = G.lives; G.prog.base = G.base; G.prog.coinBase = G.coinBase; G.prog.nextLife = G.nextLife; G.prog.sel = G.sel; G.prog.cur = G.wid;
     G.prog.inLevel = (G.curNode && (G.mode === 'play' || G.mode === 'pause' || G.mode === 'dying' || G.mode === 'loading' || G.mode === 'clear')) ? G.curNode.i : -1; G.prog.t = Date.now();
@@ -271,6 +275,7 @@ function leaveSuper() { var nx = G.superTo; G.prog.front = Math.max(G.prog.front
 // Navigation: back to the world map, and from the map up to the super map; sbMove/sbPick drive the super-map cursor.
 window.toMap = function () {
   if (G.mode === 'sbrowse') { closeSuper(); return true; } if (G.mode === 'select') { closeSelect(); }
+  if (G.mode === 'dying') { loseLife(); if (G.mode === 'over') { setAuto(0); return false; } }   // leaving during the death animation still costs the life
   if (G.mode === 'play' || G.mode === 'pause' || G.mode === 'dying' || G.mode === 'loading' || G.mode === 'clear') { G.mode = 'map'; G.st = null; G.L = null; G.main = null; G.hint = null; setAuto(0); aiReset(); G.mapCool = 0; saveProg(); say(TT('월드 지도로 돌아왔어요 (스테이지는 다시 처음부터)', 'Back on the world map (the stage restarts when re-entered)'), 160); return true; }
   return false;
 };
@@ -334,11 +339,18 @@ function enterLevel(i, force) {
 }
 // Run-wide coin count (banked + current level).
 function totalCoins() { return G.coinBase + (G.st ? G.st.coins : 0); }
+// Pay for a death, once: at the end of the death animation, or on leaving for the map during it. The last life ends the game.
+function loseLife() {
+  if (G.main) { G.L = G.main.L; G.st = G.main.st; G.main = null; }
+  finishRun();   // before the level's score is banked: it adds that score itself
+  G.base += G.st.score; G.coinBase += G.st.coins; G.lives--; G.carry = null;   // a lost life drops the power-ups
+  if (G.lives <= 0) { G.mode = 'over'; G.autoWait = 0; keepClearedWorlds(); }
+}
 // Update and persist the best score.
 function finishRun() { var s = G.base + (G.st ? G.st.score : 0); if (s > G.best) { G.best = s; saveBest(); } }
 // Pause / resume play.
 function togglePause() { if (G.mode === 'play') { G.mode = 'pause'; say(TT('일시정지 (P)', 'Paused (P)'), 9999); } else if (G.mode === 'pause') { G.mode = 'play'; G.msgT = 0; } }
-window.newGame = function () { startGame(true); return true; };
+window.newGame = function () { if (G.auto) { G.auto = false; reportAuto(); } startGame(true); return true; };   // the player's New Game ends auto play (its own restarts call startGame)
 // Public hooks used by the shell UI and tests: auto play, hint, sound, new game, direct level jump.
 window.toggleAuto = function () {
   G.auto = !G.auto; setAuto(0); aiReset(); reportAuto();
@@ -455,10 +467,8 @@ function fixedStep() {
   } else if (G.mode === 'dying') {
     G.dieT++; G.dvy += 0.32; G.dy += G.dvy;
     if (G.dieT > 100) {
-      if (G.main) { G.L = G.main.L; G.st = G.main.st; G.main = null; st = G.st; }
-      G.base += st.score; G.coinBase += st.coins; G.lives--; G.carry = null;   // a lost life drops the power-ups
-      if (G.lives <= 0) { G.mode = 'over'; G.autoWait = 0; finishRun(); keepClearedWorlds(); }
-      else { saveProg(); levelInit(st.cp); say(TT('다시 도전! 남은 목숨 ' + G.lives, 'Try again! Lives left: ' + G.lives), 120); }
+      loseLife(); st = G.st;
+      if (G.mode !== 'over') { saveProg(); levelInit(st.cp); say(TT('다시 도전! 남은 목숨 ' + G.lives, 'Try again! Lives left: ' + G.lives), 120); }
     }
   // Level clear: end animation (cannon launch / pole slide), then mark the node done (secret exits give a life), return to the map or take a world ending.
   } else if (G.mode === 'clear') {

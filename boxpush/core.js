@@ -2,7 +2,7 @@
 //   level = { w, h, wall: [0/1 per cell], goals: [cell], boxes: [cell], player: cell, solution: 'UDLR...' }     cell = y * w + x
 //   Levels are made backwards: boxes start on the goals and are pulled around by random legal pulls, so every generated level can be solved
 //   (level.solution is the reverse of those pulls; the A* solver below usually finds a much shorter one).
-(function (root) {
+function boxPushCore(root) {          // (also serialised into the workers by engine.js: must stay self-contained)
   'use strict';
   var DX = [0, 0, -1, 1, 0, 0], DY = [-1, 1, 0, 0, 0, 0], DZ = [0, 0, 0, 0, 1, -1], DL = 'UDLRFB';      // U/D = y-/y+, L/R = x-/x+, F/B = z+/z- (3D levels only)
   function ND(L) { return L.d > 1 ? 6 : 4; }
@@ -149,7 +149,8 @@
     }
     return false;
   }
-  function solve(L, boxes0, player0, limitMs) {
+  // the search itself; returns the pushes as [stand, direction] pairs, or null. wasm-src/solver.c is its WASM twin: keep them in step.
+  function searchJS(L, boxes0, player0, limitMs, maxExp) {
     var dist = deadTable(L), t0 = Date.now(), n = NC(L);
     function hOf(boxes) { var s = 0; for (var i = 0; i < boxes.length; i++) { var d = dist[boxes[i]]; if (d < 0) return -1; s += d; } return s; }
     var h0 = hOf(boxes0); if (h0 < 0) return null;
@@ -161,7 +162,8 @@
     nodes.push({ boxes: boxes0.slice(), player: player0, g: 0, f: 1.6 * h0, parent: -1, stand: -1, dir: 0 }); seen[key(boxes0, rc0)] = 1; push(0);
     var exp = 0, goalNode = -1;
     while (heap.length) {
-      if ((++exp & 255) === 0 && Date.now() - t0 > limitMs) return null;
+      if (++exp > maxExp) { solve.expanded = exp - 1; return null; }
+      if ((exp & 255) === 0 && Date.now() - t0 > limitMs) { solve.expanded = exp; return null; }
       var ci = pop(), nd = nodes[ci], h = hOf(nd.boxes);
       if (h === 0) { goalNode = ci; break; }
       var rc = reach(L, nd.boxes, nd.player), bxset = new Uint8Array(n), i, d;
@@ -181,33 +183,90 @@
         push(nodes.length - 1);
       }
     }
+    solve.expanded = exp;
     if (goalNode < 0) return null;
-    var chain = []; for (var k = goalNode; nodes[k].parent >= 0; k = nodes[k].parent) chain.push(k);
-    chain.reverse();
+    var chain = []; for (var k = goalNode; nodes[k].parent >= 0; k = nodes[k].parent) chain.push([nodes[k].stand, nodes[k].dir]);
+    return chain.reverse();
+  }
+
+  /* ---------- WASM search; the JS one above takes over whenever this cannot run ---------- */
+  var wasm = null;
+  function initWasm(b64) {
+    try {
+      var s = atob(b64), bytes = new Uint8Array(s.length), env = { env: { now: Date.now } };
+      for (var i = 0; i < s.length; i++) bytes[i] = s.charCodeAt(i);
+      try { wasm = new WebAssembly.Instance(new WebAssembly.Module(bytes), env).exports; }
+      catch (e) { WebAssembly.instantiate(bytes, env).then(function (r) { wasm = r.instance.exports; }, function () {}); }     // (some browsers only compile asynchronously on the page)
+    } catch (e) {}
+  }
+  function searchWasm(L, boxes0, player0, limitMs, maxExp) {       // undefined: not handled here
+    var n = NC(L), goals = L.goals, nb = boxes0.length, i;
+    function inside(c) { return c >= 0 && c < n; }
+    if (!wasm || n > 2048 || nb > 64 || goals.length > 2048 || !inside(player0) || !boxes0.every(inside) || !goals.every(inside)) return undefined;
+    var inp = new Int32Array(wasm.memory.buffer, wasm.input(), n + goals.length + nb);
+    for (i = 0; i < n; i++) inp[i] = L.wall[i] ? 1 : 0;
+    inp.set(goals, n); inp.set(boxes0, n + goals.length);
+    var len = wasm.solve(L.w, L.h, L.d || 1, goals.length, nb, player0, limitMs === undefined ? Infinity : limitMs, maxExp === undefined ? Infinity : maxExp);
+    solve.expanded = wasm.expanded();
+    if (len < 0) return null;
+    var out = new Int32Array(wasm.memory.buffer, wasm.output(), 2 * len), chain = [];
+    for (i = 0; i < len; i++) chain.push([out[2 * i], out[2 * i + 1]]);
+    return chain;
+  }
+
+  // shortest solution found as 'UDLR...' (null: none, or the time / expansion budget ran out)
+  function solve(L, boxes0, player0, limitMs, maxExp) {
+    var chain;
+    try { chain = searchWasm(L, boxes0, player0, limitMs, maxExp); } catch (e) { wasm = null; }
+    if (chain === undefined) chain = searchJS(L, boxes0, player0, limitMs, maxExp);
+    if (!chain) return null;
     var cur = { L: L, boxes: boxes0.slice(), player: player0, hist: [], moves: 0, pushes: 0 }, out = '';
     for (var j = 0; j < chain.length; j++) {
-      var nn = nodes[chain[j]], wk = walk(L, cur.boxes, cur.player, nn.stand);
+      var wk = walk(L, cur.boxes, cur.player, chain[j][0]), dir = chain[j][1];
       if (wk === null) return null;
-      out += wk + DL[nn.dir];
+      out += wk + DL[dir];
       for (var z = 0; z < wk.length; z++) move(cur, DL.indexOf(wk[z]));
-      move(cur, nn.dir);
+      move(cur, dir);
     }
     return out;
   }
 
+  /* ---------- levels ---------- */
+  function params(lv) { var size = Math.min(12, 7 + Math.floor((lv - 1) / 3)), boxes = Math.min(9, 1 + Math.floor((lv - 1) / 2)); return { w: size, h: size, boxes: boxes, density: Math.min(0.2, 0.08 + lv * 0.005) }; }
+  function params3(lv) { var z = Math.min(7, 4 + Math.floor((lv - 1) / 4)); return { w: z, h: z, d: Math.min(6, 3 + Math.floor((lv - 1) / 5)), boxes: Math.min(5, 1 + Math.floor((lv - 1) / 3)), density: 0.07 }; }
+  // how long the solver may work on one candidate. Counted in expansions, not milliseconds: with a clock the level behind a number
+  // depended on how fast and how busy the machine was. The values are what the earlier 250 ms limit reached in Firefox.
+  var GEN_2D = 5000, GEN_3D = 1200, TRIES = 40;
+  function seed(lv, variant, is3d) { return (lv * 7919 + 13 + (variant || 0) * 104729 + (is3d ? 5 : 0)) | 0; }
+  function generate(lv, variant, is3d, a) {
+    var p = is3d ? params3(lv) : params(lv);
+    return gen((seed(lv, variant, is3d) + a * 977) | 0, p.w, p.h, p.boxes, p.density, is3d ? p.d : 1);
+  }
+  // candidate a of a level, with the solver's solution; null if the solver gives up on it
+  function candidate(lv, variant, is3d, a) {
+    var L = generate(lv, variant, is3d, a), sol = solve(L, L.boxes, L.player, Infinity, is3d ? GEN_3D : GEN_2D);
+    if (!sol) return null;
+    var P = newPlay(L); for (var i = 0; i < sol.length; i++) move(P, DL.indexOf(sol[i]));
+    L.solution = sol; L.minPushes = P.pushes;
+    return L;
+  }
+  // feed the candidates in order; add() returns true as soon as one needs enough pushes
+  function picker(lv, variant, is3d) {
+    var p = is3d ? params3(lv) : params(lv), want = is3d ? 3 + 2 * p.boxes : 4 + 3 * p.boxes, best = null;
+    return {
+      add: function (L) { if (L && (!best || L.minPushes > best.minPushes)) best = L; return !!best && best.minPushes >= want; },
+      level: function () { return best || generate(lv, variant, is3d, 0); }
+    };
+  }
+  function level(lv, variant, is3d) {
+    var pick = picker(lv, variant, is3d);
+    for (var a = 0; a < TRIES; a++) if (pick.add(candidate(lv, variant, is3d, a))) break;
+    return pick.level();
+  }
+
   root.BoxPush = { DL: DL, ND: ND, NC: NC, nb: nb, newPlay: newPlay, move: move, undo: undo, solved: solved, gen: gen, solve: solve, walk: walk, reach: reach,
-    params: function (lv) { var size = Math.min(12, 7 + Math.floor((lv - 1) / 3)), boxes = Math.min(9, 1 + Math.floor((lv - 1) / 2)); return { w: size, h: size, boxes: boxes, density: Math.min(0.2, 0.08 + lv * 0.005) }; },
-    // a level of the given difficulty; candidates are generated until the solver shows that the best solution needs enough pushes
-    params3: function (lv) { var z = Math.min(7, 4 + Math.floor((lv - 1) / 4)); return { w: z, h: z, d: Math.min(6, 3 + Math.floor((lv - 1) / 5)), boxes: Math.min(5, 1 + Math.floor((lv - 1) / 3)), density: 0.07 }; },
-    level: function (lv, variant, is3d) {
-      var p = is3d ? root.BoxPush.params3(lv) : root.BoxPush.params(lv), want = is3d ? 3 + 2 * p.boxes : 4 + 3 * p.boxes, best = null, bestPush = -1, base = (lv * 7919 + 13 + (variant || 0) * 104729 + (is3d ? 5 : 0)) | 0;
-      for (var a = 0; a < 40; a++) {
-        var L = gen((base + a * 977) | 0, p.w, p.h, p.boxes, p.density, is3d ? p.d : 1), sol = solve(L, L.boxes, L.player, 250);
-        if (!sol) continue;
-        var P = newPlay(L); for (var i = 0; i < sol.length; i++) move(P, DL.indexOf(sol[i]));
-        if (P.pushes > bestPush) { bestPush = P.pushes; best = L; L.solution = sol; L.minPushes = P.pushes; }
-        if (bestPush >= want) break;
-      }
-      return best || gen(base, p.w, p.h, p.boxes, p.density, is3d ? p.d : 1);
-    } };
-})(typeof self !== 'undefined' ? self : this);
+    params: params, params3: params3, level: level, candidate: candidate, picker: picker, TRIES: TRIES, initWasm: initWasm,
+    source: '(' + boxPushCore + ')(self);' };
+  if (root.BOXPUSH_WASM_B64) initWasm(root.BOXPUSH_WASM_B64);
+}
+boxPushCore(typeof self !== 'undefined' ? self : this);

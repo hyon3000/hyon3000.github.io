@@ -935,7 +935,9 @@ Sim.prototype.addPinAt = function (x, y) {
 Sim.prototype.removePin = function (pin) {
   var i = this.pins.indexOf(pin); if (i < 0) return false;
   this.pins.splice(i, 1);
-  pin.joints.forEach(function (j) { try { this.world.destroyJoint(j); } catch (e) {} }, this);
+  var live = [];                                      // destroyBody already destroyed some of them; destroying a joint twice corrupts the world's joint list
+  for (var j = this.world.getJointList(); j; j = j.getNext()) if (pin.joints.indexOf(j) >= 0) live.push(j);
+  live.forEach(function (q) { this.world.destroyJoint(q); }, this);
   if (pin.anchor) try { this.world.destroyBody(pin.anchor); } catch (e) {}
   this.pinBodies(pin).forEach(function (b) { b.setAwake(true); });
   return true;

@@ -46,7 +46,7 @@ function groundBelow(st) {
 // // traj (optional) collects the predicted path and the first landing index for the hint overlay.
 function evaluate(st0, c, traj) {
   var HH = st0.boss > 0 && bossNear(st0) ? 90 : H;
-  st0.share = true; var st = PF.clone(st0); st0.share = false; var p = st.p, big0 = st0.p.big, k, sc, lastGround = p.ground, land = -1, jumped = false;
+  var st = PF.clone(st0); var p = st.p, big0 = st0.p.big, k, sc, lastGround = p.ground, land = -1, jumped = false;
   // Simulate frame by frame; an early death or win ends the rollout immediately.
   for (k = 0; k < HH; k++) {
     PF.step(st, inputAt(c, k));
@@ -139,10 +139,33 @@ function makePlanner() {
     return { st: st, i: 0, ui: 0, best: null, bi: -1, noise: noise, rising: st.p.jheld && !st.p.ground && st.p.vy < 0, list: tr.list, tr: tr, res: new Array(tr.list.length), big0: st.p.big };
   }
   // Evaluate trie units until at least n more candidates are done; once the whole list is done pick the best in list order (keeps the old tie / noise order). A rising jump keeps its small bonus for jump-now candidates. Returns the result when finished, else null.
+  // A unit can hold a third of the list, too much for one frame, so its side branches wait on ps.todo and are run n candidates per call. Only the branches that work on
+  // a private copy wait: the unit's last-child path runs when the unit is opened.
+  var GRAIN = 12;
+  // Run node nd from st (consumed): push the other children (copies) on todo and follow the last child to the end.
+  function spine(nd, st, k, ps) {
+    var p = st.p, i, j;
+    while (nd.kids) {
+      var run = nd.run;
+      for (i = 0; i < run.length; i++, k++) {
+        PF.step(st, run[i]);
+        if (p.dead || p.won) { for (j = 0; j < nd.all.length; j++) ps.res[nd.all[j]] = p.dead ? { sc: -1e5 + k * 30, dead: true, k: k } : { sc: 1e6 - k, won: true, k: k }; ps.c += nd.all.length; return; }
+      }
+      var last = nd.kids.length - 1;
+      for (j = 0; j < last; j++) ps.todo.push({ nd: nd.kids[j], st: PF.clone(st), k: k });
+      nd = nd.kids[last];
+    }
+    runTrie(nd, st, k, ps, ps.res); ps.c += nd.all.length;
+  }
   function work(ps, n) {
-    var units = ps.tr.units, goal = ps.i + n;
-    while (ps.ui < units.length && ps.i < goal) { var u = units[ps.ui++]; ps.st.share = true; var q = PF.clone(ps.st); ps.st.share = false; q.share = false; runTrie(u, q, 0, ps, ps.res); ps.i += u.all.length; }   // far enemies are shared with the real state only for this first clone
-    if (ps.ui < units.length) return null;
+    var units = ps.tr.units, goal = ps.i + n, done = (ps.c || 0) + n;
+    if (!ps.todo) { ps.todo = []; ps.c = 0; }
+    while (ps.ui < units.length && ps.i < goal) { var u = units[ps.ui++]; var q = PF.clone(ps.st); spine(u, q, 0, ps); ps.i += u.all.length; }
+    while (ps.todo.length && ps.c < done) {
+      var it = ps.todo.pop(), nd = it.nd;
+      if (nd.all.length > GRAIN) spine(nd, it.st, it.k, ps); else { runTrie(nd, it.st, it.k, ps, ps.res); ps.c += nd.all.length; }
+    }
+    if (ps.todo.length || ps.ui < units.length) return null;
     for (var i = 0; i < ps.list.length; i++) { var c = ps.list[i], r = ps.res[i]; if (ps.rising && c.s === 0 && c.h > 0 && !c.l) r.sc += 8; var sc = r.sc + (ps.noise ? pl.rnd() * ps.noise : 0); if (ps.best === null || sc > ps.best.sc) { ps.best = r; ps.best.sc = sc; ps.bi = i; } }
     ps.best.cand = ps.list[ps.bi]; return ps.best;
   }
@@ -151,7 +174,7 @@ function makePlanner() {
   // Turn the winning candidate into the next SL concrete key masks (12 for a left lead-in).
   function makeScript(best) { var len = best.cand.l ? 12 : SL, sc = []; for (var k = 0; k < len; k++) sc.push(inputAt(best.cand, k)); return sc; }
   // Simulate the script to get the state expected when it ends; the next search is prepared on it.
-  function predict(st, script) { st.share = true; var q = PF.clone(st); st.share = false; for (var k = 0; k < script.length; k++) PF.step(q, script[k]); return q; }
+  function predict(st, script) { var q = PF.clone(st); for (var k = 0; k < script.length; k++) PF.step(q, script[k]); return q; }
   // Is the real state equal to the predicted one (position, speed, death ...)? Then the pre-computed search can be reused.
   function same(a, b) { return Math.abs(a.p.x - b.p.x) < 0.01 && Math.abs(a.p.y - b.p.y) < 0.01 && a.p.dead === b.p.dead && Math.abs(a.p.vx - b.p.vx) < 0.01 && Math.abs(a.p.vy - b.p.vy) < 0.01; }
   // Per-frame entry. Execute the script; when it is used up, plan the next one.
@@ -232,6 +255,7 @@ var MSG = {
   swim: ['물속: 점프를 누르면 위로, 떼면 가라앉아요', 'In water: hold Jump to swim up, release to sink'],
   air: ['숨이 부족해요! 공기 방울을 먹거나 물 밖으로 나가세요', 'Low on air! Grab an air bubble or leave the water'],
   wind: ['바람 구역: 점프 중 밀려요, 방향을 보정하세요', 'Wind zone: it pushes you in the air, steer against it'],
+  rat: ['노란 화살표가 가리키는 곳으로 가세요', 'Go to the spot marked by the yellow arrow'],
   rkey: ['열쇠를 가져오세요 (문과 같은 색)', 'Fetch the key (same colour as the door)'],
   rdoor: ['열쇠를 들고 같은 색 문으로 가세요', 'Take the key to the door of the same colour'],
   rsw: ['바닥 스위치를 밟으세요', 'Step on the switch pad'],
@@ -261,7 +285,7 @@ function makeHint(st, pl) {
   var land = null; if (r.land >= 0 && traj[r.land]) land = traj[r.land];
   
   var extra = (c.a & IN.RUN) || (c.b & IN.RUN) ? [' (달리기 유지)', ' (hold Run)'] : ['', ''];
-  var m = MSG[key];
+  var m = MSG[key] || (way ? MSG.rat : MSG.go);
   return { key: key, ko: m[0] + (key === 'go' ? extra[0] : ''), en: m[1] + (key === 'go' ? extra[1] : ''), traj: traj, land: land, haz: hz, way: way, jumpIn: jumpAt, sc: best.sc };
 }
 
@@ -281,7 +305,7 @@ function shellBossMask(st, boss, fb) {   // + hop over ledges / cannons in the w
   var m = shellBossMask0(st, boss, fb), p = st.p;
   if (p.ground && (m & (IN_R | IN_L))) { var dir = (m & IN_R) ? 1 : -1, c = Math.floor((dir > 0 ? p.x + p.w + 3 : p.x - 3) / PF.TS), r = Math.floor((p.y + p.h - 5) / PF.TS), t = PF.tileAt(st, c, r); if (PF.SOL[t] || t === 15 || t === 16) m |= PF.IN.J; }
   function react(q) { if (!q.p.ground) return 0; var hx = q.p.x + q.p.w / 2; for (var i = 0; i < q.en.length; i++) { var e = q.en[i]; if (e.alive && e.t === 3 && e.sh === 2 && Math.abs(e.vx || 0) > 1) { var rx = e.x + e.w / 2 - hx; if (Math.abs(rx) < 52 && (rx > 0) === (e.dir < 0)) return PF.IN.J; } } return 0; }
-  function lives(mm) { st.share = true; var q = PF.clone(st); st.share = false; for (var k = 0; k < 70; k++) { PF.step(q, k < 10 ? mm : (k < 16 ? (mm & ~PF.IN.J) : react(q))); if (q.p.dead) return false; } return true; }
+  function lives(mm) { var q = PF.clone(st); for (var k = 0; k < 70; k++) { PF.step(q, k < 10 ? mm : (k < 16 ? (mm & ~PF.IN.J) : react(q))); if (q.p.dead) return false; } return true; }
   if (!lives(m)) {   // the scripted approach would run into a beetle / the boss: take the first safe variant, else let the look-ahead planner dodge
     var alts = [m | PF.IN.J, m & ~(IN_R | IN_L), (m & ~(IN_R | IN_L)) | PF.IN.J, PF.IN.L | PF.IN.RUN, PF.IN.R | PF.IN.RUN, PF.IN.L | PF.IN.J, PF.IN.R | PF.IN.J], i;
     for (i = 0; i < alts.length; i++) if (lives(alts[i])) return alts[i];
@@ -418,7 +442,7 @@ function makeNavigator() {
     if (nv.preSeq !== nv.seq) {
       nv.preSeq = nv.seq; nv.pre = null;
       if (st.boss > 0 || st.p.wing > 0 || st.p.pois > 0) return;
-      var q = PF.clone(st);   // (no share: the clone is stepped for many frames and must not move the real enemies)
+      var q = PF.clone(st);
       for (var k = nv.i; k < nv.seq.length; k++) { PF.step(q, nv.seq[k]); if (q.p.dead || q.p.won || q.stage !== st.stage) break; }
       if (q.p.dead || q.p.won || q.stage === st.stage || !onBase(q) || q.boss > 0 || q.p.wing > 0) return;
       var rg = L.route[Math.min(q.stage, L.route.length - 1)]; if (rg.k === 'ropeDone') return;

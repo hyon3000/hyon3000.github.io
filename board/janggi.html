@@ -171,9 +171,8 @@ function resign(loser){
  update();
 }
 function undo(){
- if(online)return false;
+ if(online||!mvs.length)return false;
  cancelJob();
- if(!mvs.length)return false;
  P.unmake();mvs.pop();
  if(isAIc(1)||isAIc(2)){while(mvs.length&&isAIc(P.turn)){P.unmake();mvs.pop();}}
  phase='play';result=null;resultDetail='';hintMv=0;hintMsg='';flash='';sel=-1;
@@ -236,10 +235,10 @@ function scheduleAuto(){
    startGame();netNew();
   },3000);
  }
- if(!autoOn||autoTimer||!engine||phase!=='play'||thinking||!userTurn())return;
+ if(!autoOn||autoTimer||!engine||phase!=='play'||thinking||mode()==='none'||!userTurn())return;
  autoTimer=setTimeout(function(){
   autoTimer=0;
-  if(!autoOn||!engine||phase!=='play'||thinking||!userTurn())return;
+  if(!autoOn||!engine||phase!=='play'||thinking||mode()==='none'||!userTurn())return;
   thinking=true;update();
   callEngine(function(r){
    thinking=false;
@@ -250,7 +249,7 @@ function scheduleAuto(){
 }
 function toggleAuto(){
  autoOn=!autoOn;
- if(!autoOn){clearTimeout(autoTimer);autoTimer=0;clearTimeout(newTimer);newTimer=0;}
+ if(!autoOn){clearTimeout(autoTimer);autoTimer=0;clearTimeout(newTimer);newTimer=0;if(thinking&&!isAIc(P.turn))cancelJob();}      // a move auto play is still searching is dropped
  update();return autoOn;
 }
 function attachEngine(fn){
@@ -441,6 +440,7 @@ function tryMove(to){
 }
 cv.addEventListener('pointerdown',function(e){
  e.preventDefault();
+ if(e.button||!e.isPrimary)return;      // left button / first finger only
  var s=sqFromEvent(e);
  if(s<0||!canHumanMove()){return;}
  if(sel>=0&&s!==sel&&tryMove(s))return;
@@ -452,11 +452,11 @@ cv.addEventListener('pointerdown',function(e){
  draw();
 });
 cv.addEventListener('pointermove',function(e){
- if(!dragging)return;
+ if(!dragging||!e.isPrimary)return;
  sqFromEvent(e);draw();
 });
 function endDrag(e){
- if(!dragging)return;
+ if(!dragging||e.button||!e.isPrimary)return;
  dragging=false;
  var s=sqFromEvent(e);
  if(s>=0&&s!==sel&&tryMove(s))return;
@@ -468,7 +468,8 @@ $('bNew').onclick=function(){if(online&&!online.isHost){online.send({t:'newreq'}
 $('bUndo').onclick=undo;
 $('bPass').onclick=function(){if(canHumanMove()&&!inChk){if(doMove(PASS)==='ok'){sendMove(PASS);maybeAI();}}};
 $('bResign').onclick=function(){if(online&&phase==='play')online.send({t:'resign'});resign();};
-$('bHint').onclick=hint;$('bAutoPlay').onclick=toggleAuto;
+$('bHint').onclick=hint;
+$('bAutoPlay').onclick=function(){if(window.parent!==window&&window.parent.toggleAuto)window.parent.toggleAuto();else toggleAuto();};      // through the shell, so its menu check mark follows
 $('bOnline').onclick=function(){startOnline();};
 $('selLevel').onchange=function(){setLevel(this.value);};
 $('chkHanja').onchange=function(){useHanja=this.checked;try{localStorage.setItem('board_janggi_hangul',useHanja?'0':'1');}catch(e){}draw();};
@@ -508,7 +509,7 @@ function startOnline(){
   },
   onMessage:onNetMsg,
   onClose:function(){disconnected();},
-  onCancel:function(){pairing=false;update();},
+  onCancel:function(){pairing=false;update();maybeAI();},
   onAI:engine?function(){startVsAI();}:undefined
  });
  return true;
@@ -517,7 +518,8 @@ window.startOnline=startOnline;
 window.isOnline=function(){return !!online;};
 
 /* ---------------- exports ---------------- */
-window.newGame=function(){if(online&&!online.isHost){online.send({t:'newreq'});return;}if(mode()==='none'){startOnline();return;}startGame();netNew();};
+window.newGame=function(){if(autoOn){toggleAuto();try{if(window.parent!==window&&window.parent.markAuto)window.parent.markAuto(false);}catch(e){}}      // New Game turns auto play off
+ if(online&&!online.isHost){online.send({t:'newreq'});return;}if(mode()==='none'){startOnline();return;}startGame();netNew();};
 window.undo=undo;
 window.toggleVsAI=toggleVsAI;
 window.isVsAI=function(){return !!(engine&&vsAI&&!online);};

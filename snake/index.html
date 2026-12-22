@@ -179,8 +179,9 @@ ul.menu { min-width: 150px; width: max-content; }
     mb.find('.ui-state-open').removeClass('ui-state-open'); mb.find('> li').removeClass('ui-state-active ui-state-hover ui-state-focus');
     mb.find('.menu').hide().attr('aria-hidden', 'true').attr('aria-expanded', 'false');
   }
-  window.runMenu = function (fn) { closeMenus(); setTimeout(fn, 0); return false; };
-  window.closeDlg = function (id) { document.getElementById(id).style.display = 'none'; };
+  window.runMenu = function (fn) { closeMenus(); setTimeout(function () { fn(); focusGame(); }, 0); return false; };
+  function focusGame() { try { document.getElementById('game').contentWindow.focus(); } catch (x) {} }
+  window.closeDlg = function (id) { document.getElementById(id).style.display = 'none'; focusGame(); };
   window.openDlg = function (id) { document.getElementById(id).style.display = 'block'; };
   function call(name) { try { var w = document.getElementById('game').contentWindow; if (typeof w[name] === 'function') return w[name](); } catch (e) {} return undefined; }
   window.call = call;
@@ -188,6 +189,7 @@ ul.menu { min-width: 150px; width: max-content; }
   window.giveHint = function () { call('giveHint'); };
   window.setAutoMark = function (on) { markAuto(!!on); };      // the pages report their own auto state
   function markAuto(on) { var a = document.querySelector('.menu-autosolve .mi-label'); if (a) a.textContent = (on ? '\u2713 ' : '\u3000') + a.textContent.replace(/^[\u2713]\s*/, '').replace(/^\u3000/, ''); }
+  window.addEventListener('keydown', function (e) { if (e.repeat && /^F[2-5]$/.test(e.key)) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);      // a held F key acts once
   document.addEventListener('keydown', function (e) {
     if (e.key === 'F2') { e.preventDefault(); call('newGame'); } else if (e.key === 'F3') { e.preventDefault(); window.toggleAuto(); } else if (e.key === 'F4') { e.preventDefault(); call('giveHint'); }
   });
@@ -200,7 +202,7 @@ ul.menu { min-width: 150px; width: max-content; }
       if (!doc || doc.__hooked || doc.readyState === 'loading' || !/\.html/.test(f.contentWindow.location.pathname)) return;
       doc.__hooked = true;
       doc.addEventListener('pointerdown', closeMenus);
-      doc.addEventListener('keydown', function (e) { if (/^F[2345]$/.test(e.key)) { e.preventDefault(); document.dispatchEvent(new KeyboardEvent('keydown', { key: e.key })); } });
+      doc.addEventListener('keydown', function (e) { if (/^F[2345]$/.test(e.key)) { e.preventDefault(); if (!e.repeat) document.dispatchEvent(new KeyboardEvent('keydown', { key: e.key })); } });
       try { f.contentWindow.focus(); } catch (x) {}
     } catch (x) {}
   }

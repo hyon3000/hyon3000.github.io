@@ -52,9 +52,16 @@
     const g = newGrid(), rows = 5;
     for (let r = rows - 1; r >= 0; r--) randRow(g, r, S.nc);
     for (let k = 0; k < S.nc; k++) if (present(g).indexOf(k) < 0) { const r = Math.floor(Math.random() * rows); g[r][Math.floor(Math.random() * cols(r))] = k; }
+    // the cell taken above may have held the only bubble of an earlier colour: such a colour gets a bubble of a colour that has several (other levels come out as before)
+    for (let k = 0; k < S.nc; k++) if (present(g).indexOf(k) < 0) {
+      const n = new Array(S.nc).fill(0), spare = [];
+      for (const row of g) for (const v of row) if (v >= 0) n[v]++;
+      for (let r = 0; r < rows; r++) for (let c = 0; c < cols(r); c++) if (n[g[r][c]] > 1) spare.push([r, c]);
+      const p = spare[Math.floor(Math.random() * spare.length)]; g[p[0]][p[1]] = k;
+    }
     S.grid = g; S.cur = pickColor(); S.next = pickColor();
   }
-  function newGame() { S.score = 0; S.mode = 'play'; buildLevel(1); S.aim = Math.PI / 2; S.shotCount = 0; S.msg = ''; S.msgT = 0; }
+  function newGame() { setAuto(false); S.score = 0; S.mode = 'play'; buildLevel(1); S.aim = Math.PI / 2; S.shotCount = 0; S.msg = ''; S.msgT = 0; }
 
   // ---------------- physics ----------------
   // One micro-step (1 unit) of a flying bubble s = {x, y, dx, dy}; returns true when it sticks (ceiling or touching a bubble).
@@ -157,6 +164,33 @@
     return { score: sc - bp + (Math.random() - 0.5) * 0.01, a: a, cell: t.cell };
   }
   function bestShot() {
+    const W = BO.wasm();
+    if (W) { try { return bestShotWasm(W); } catch (e) { BO.wasmFailed(); } }
+    return bestShotJS();
+  }
+  // the same search with the simulation in WASM (wasm-src/bubble.c, a port of trace / snapCell / resolve / evalShot: keep them in step); the angles and the random jitter stay here
+  function bestShotWasm(W) {
+    const mem = W.memory.buffer, angles = [];
+    for (let d = 8; d <= 172.01; d += 0.5) angles.push(d * Math.PI / 180);
+    const n = angles.length, dirs = new Float64Array(mem, W.dirs(), n * 2), grid = new Int8Array(mem, W.grid(), MAXR * 10);
+    for (let i = 0; i < n; i++) { dirs[2 * i] = Math.cos(angles[i]); dirs[2 * i + 1] = -Math.sin(angles[i]); }
+    for (let r = 0; r < MAXR; r++) grid.set(S.grid[r], r * 10);
+    W.trace2(n, S.par);
+    const hit = new Int32Array(mem, W.hit(), n), bounce = new Int32Array(mem, W.bounce(), n), evals = [];
+    for (const swp of [false, true]) {
+      if (swp && S.next === S.cur) continue;
+      W.eval2(n, swp ? S.next : S.cur, S.since);
+      evals.push({ swp: swp, sc: new Int32Array(mem, W.score(), n).slice(), cleared: new Int32Array(mem, W.cleared(), n).slice() });
+    }
+    let best = null;
+    for (const v of evals) for (let i = 0; i < n; i++) {
+      const q = hit[i]; if (q < 0) continue;
+      const bp = bounce[i] * 0.2, score = v.cleared[i] ? v.sc[i] - bp : v.sc[i] - bp + (Math.random() - 0.5) * 0.01;
+      if (!best || score > best.score + (v.swp ? 4 : 0)) best = { score: score, a: angles[i], cell: [Math.floor(q / 10), q % 10], swap: v.swp };
+    }
+    return best;
+  }
+  function bestShotJS() {
     let best = null;
     for (const swp of [false, true]) {
       const col = swp ? S.next : S.cur; if (swp && S.next === S.cur) continue;
@@ -170,8 +204,9 @@
   // keep the shell's menu check mark in sync (direct call, or postMessage when the frames cannot touch each other, e.g. file:// in Chrome)
   function setAuto(v) { v = !!v; if (S.auto === v) return; S.auto = v; notifyAuto(); }
   function notifyAuto() { try { if (window.parent !== window) window.parent.postMessage({ bubble: 'autoState', on: S.auto }, '*'); } catch (e) {} }
-  window.addEventListener('message', function (e) { const m = e.data; if (!m || !m.bubbleCmd) return; if (m.bubbleCmd === 'auto') window.toggleAuto(); else if (m.bubbleCmd === 'hint') window.giveHint(); });
+  window.addEventListener('message', function (e) { const m = e.data; if (!m || !m.bubbleCmd) return; if (m.bubbleCmd === 'new') window.newGame(); else if (m.bubbleCmd === 'auto') window.toggleAuto(); else if (m.bubbleCmd === 'hint') window.giveHint(); });
   window.giveHint = function () { if (S.mode !== 'play' || S.shot || S.plan) return false; return makePlan(0.7); };
+  window.newGame = newGame;
   window.toggleAuto = function () {
     if (S.mode !== 'play') { newGame(); setAuto(true); return true; }
     setAuto(!S.auto); S.plan = null; return S.auto;
@@ -256,6 +291,7 @@
   function fpos(e) { const r = canvas.getBoundingClientRect(), d = window.devicePixelRatio || 1; return { px: (e.clientX - r.left) * d, py: (e.clientY - r.top) * d, x: ((e.clientX - r.left) * d - S.ox) / S.sc, y: ((e.clientY - r.top) * d - S.oy) / S.sc }; }
   function aimTo(p) { const a = Math.atan2(SY - p.y, p.x - SX); S.aim = Math.max(MINA, Math.min(Math.PI - MINA, a)); }
   canvas.addEventListener('pointerdown', function (e) {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;                                  // right / middle button: no aim, no shot
     const p = fpos(e); try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
     if (S.mode === 'start') { newGame(); return; }
     if (S.mode === 'over') { if (performance.now() - S.over0 > 500) newGame(); return; }
@@ -269,14 +305,17 @@
     const p = fpos(e); if (p.y > SY + 12) return;                                                        // released below the shooter = cancel
     aimTo(p); fire();
   });
+  window.addEventListener('keydown', function (e) { if (e.repeat && /^F[2-5]$/.test(e.key)) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);      // a held F key acts once
   window.addEventListener('keydown', function (e) {
     const k = e.key;
+    if (e.ctrlKey || e.altKey || e.metaKey) return;                                             // Ctrl / Alt / Meta combinations belong to the browser (select all, bookmark, back ...)
     if (k === 'ArrowLeft' || k === 'a' || k === 'A') { S.held.l = 1; S.plan = null; e.preventDefault(); } else if (k === 'ArrowRight' || k === 'd' || k === 'D') { S.held.r = 1; S.plan = null; e.preventDefault(); }
-    else if (k === ' ' || k === 'Enter' || k === 'ArrowUp') { e.preventDefault(); if (S.mode !== 'play') newGame(); else { setAuto(false); fire(); } }
+    else if (k === ' ' || k === 'Enter' || k === 'ArrowUp') { e.preventDefault(); if (S.mode !== 'play') { if (!e.repeat && (S.mode === 'start' || performance.now() - S.over0 > 500)) newGame(); } else { setAuto(false); fire(); } }
     else if (k === 'x' || k === 'X' || k === 'ArrowDown') swap();
-    else if (k === 'F3') { e.preventDefault(); window.toggleAuto(); } else if (k === 'F4') { e.preventDefault(); window.giveHint(); }
+    else if (k === 'F2') { e.preventDefault(); newGame(); } else if (k === 'F3') { e.preventDefault(); window.toggleAuto(); } else if (k === 'F4') { e.preventDefault(); window.giveHint(); }
   });
   window.addEventListener('keyup', function (e) { const k = e.key; if (k === 'ArrowLeft' || k === 'a' || k === 'A') S.held.l = 0; if (k === 'ArrowRight' || k === 'd' || k === 'D') S.held.r = 0; });
+  window.addEventListener('blur', function () { S.held.l = 0; S.held.r = 0; });                     // a key released while the page has no focus never reaches keyup
 
   let last = 0;
   function frame(t) { const dt = Math.min(0.05, (t - last) / 1000 || 0); last = t; step(dt); draw(); requestAnimationFrame(frame); }
@@ -295,7 +334,7 @@
   }
   function run(sec) { const n = Math.round(sec * 60); for (let i = 0; i < n; i++) { step(1 / 60); if (S.mode === 'over') break; } }
   window.__bb = { mode: "2d", addRow: addRow, maxRow: maxRow, S: S, step: step, run: run, newGame: newGame, buildLevel: buildLevel, loadGrid: loadGrid, shootSync: shootSync, trace: trace, fire: fire, swap: swap, resolve: resolve, count: count, present: present,
-    numColors: BO.numColors, nbrs: nbrs, cols: cols, bestShot: bestShot, giveHint: function () { return window.giveHint(); } };
+    numColors: BO.numColors, nbrs: nbrs, cols: cols, bestShot: bestShot, bestShotJS: bestShotJS, giveHint: function () { return window.giveHint(); } };
   resize(); buildLevel(1);
   Promise.all([BO.loadTexture(1), BO.loadStartBg()]).then(function (r) { S.tex = r[0]; S.bg = r[1]; });
   requestAnimationFrame(frame);

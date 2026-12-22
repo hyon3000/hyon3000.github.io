@@ -18,8 +18,8 @@
   (function () { var b = document.getElementById("memoBtn"); if (b && T.noteT) b.title = T.noteT.replace(/\s*[(（].*$/, ""); })();
   document.getElementById('helpTxt').innerHTML = T.help1;
 
-  var type = 0, diff = 1, CLUES = [40, 32, 26];
-  try { type = Math.min(2, Math.max(0, parseInt(localStorage.getItem('sudoku_type'), 10) || 0)); diff = Math.min(2, Math.max(0, parseInt(localStorage.getItem('sudoku_diff'), 10) || 1)); } catch (e) {}
+  var type = 0, diff = 1, CLUES = [40, 32, 26], pendingNew = 0;
+  try { type = Math.min(2, Math.max(0, parseInt(localStorage.getItem('sudoku_type'), 10) || 0)); var d0 = parseInt(localStorage.getItem('sudoku_diff'), 10); diff = isNaN(d0) ? 1 : Math.min(2, Math.max(0, d0)); } catch (e) {}
   var reg = new Int8Array(81), sol = new Int8Array(81), given = new Uint8Array(81), vals = new Int8Array(81), notes = [], sel = -1, secs = 0, tm = 0, solved = false, cells = [];
   var boardEl = document.getElementById('board');
   var TINT = ['#ffcdd2', '#c8e6c9', '#bbdefb', '#fff59d', '#e1bee7', '#b2ebf2', '#ffe0b2', '#dcedc8', '#d1c4e9'];   // one colour per region
@@ -155,7 +155,7 @@
   function tick() { secs++; document.getElementById('timer').textContent = clock(secs); }
   function clock(s) { return ('0' + Math.floor(s / 60)).slice(-2) + ':' + ('0' + (s % 60)).slice(-2); }
 
-  function select(i) { sel = i; msg(''); render(); }
+  function select(i) { sel = i; msg(''); render(); if (document.getElementById('noteWin').style.display === 'block') noteRender(); }
   function msg(s) { document.getElementById('msg').textContent = s; }
   function fill(d) {
     if (solved || auto) return;
@@ -164,7 +164,7 @@
     if (given[sel]) { msg(T.locked); return; }
     vals[sel] = vals[sel] === d ? 0 : d; notes[sel] = []; msg(''); render();
   }
-  window.eraseCell = function () { if (sel < 0 || given[sel] || solved) return; vals[sel] = 0; notes[sel] = []; render(); };
+  window.eraseCell = function () { if (sel < 0 || given[sel] || solved || auto) return; vals[sel] = 0; notes[sel] = []; render(); };
 
   // ---------- candidate popup ----------
   function noteRender() {
@@ -173,12 +173,12 @@
     [].forEach.call(document.querySelectorAll('#notePad button'), function (b) { b.className = notes[sel].indexOf(+b.getAttribute('data-n')) >= 0 ? 'on' : ''; });
   }
   function toggleNote(d) {
-    if (sel < 0) return; var a = notes[sel], p = a.indexOf(d);
+    if (sel < 0) return; if (given[sel] || vals[sel]) { msg(given[sel] ? T.locked : T.hasVal); return; } var a = notes[sel], p = a.indexOf(d);
     if (p >= 0) a.splice(p, 1); else if (a.length < 4) a.push(d); else return;
     a.sort(function (x, y) { return x - y; }); noteRender(); render();
   }
   window.openNote = function () {
-    if (solved) return;
+    if (solved || auto) return;
     if (sel < 0) { msg(T.pick); return; } if (given[sel]) { msg(T.locked); return; } if (vals[sel]) { msg(T.hasVal); return; }
     msg(''); noteRender(); document.getElementById('noteWin').style.display = 'block';
   };
@@ -270,7 +270,7 @@
       var s = logicStep();
       if (!s) { stopAuto(solved ? '' : T.stuck); return; }
       vals[s.c] = s.d; notes[s.c] = []; autoCell[s.c] = s.d ? 1 : 0; sel = s.c; msg(s.why); render();
-      if (solved) stopAuto('');
+      if (solved) stopAuto();
     }, 700) };
   };
   window.giveHint = function () {
@@ -296,8 +296,8 @@
     document.getElementById('info').textContent = T.types[type] + ' · ' + T.diffs[diff];
   }
   window.newGame = function () {
-    clearInterval(tm); solved = false; closeNote(); msg(T.making); if (auto) { clearInterval(auto.t); auto = null; } autoCell = []; hintCell = -1;
-    setTimeout(function () {
+    clearInterval(tm); clearTimeout(pendingNew); solved = false; closeNote(); msg(T.making); if (auto) stopAuto(); autoCell = []; hintCell = -1;
+    pendingNew = setTimeout(function () {
       var puz = generate();
       vals = new Int8Array(puz); given = new Uint8Array(81); notes = [];
       for (var i = 0; i < 81; i++) { given[i] = puz[i] ? 1 : 0; notes.push([]); }
@@ -309,11 +309,12 @@
   window.setDiff = function (d) { diff = d; try { localStorage.setItem('sudoku_diff', d); } catch (e) {} newGame(); };
 
   document.addEventListener('keydown', function (e) {
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
     if (/^[1-9]$/.test(e.key)) { fill(+e.key); return; }
     if (e.key === 'Backspace' || e.key === 'Delete' || e.key === '0') { e.preventDefault(); eraseCell(); return; }
-    if (e.key === 'F2') { e.preventDefault(); newGame(); return; }
-    if (e.key === 'F3') { e.preventDefault(); toggleAuto(); return; }
-    if (e.key === 'F4') { e.preventDefault(); giveHint(); return; }
+    if (e.key === 'F2') { e.preventDefault(); if (!e.repeat) newGame(); return; }
+    if (e.key === 'F3') { e.preventDefault(); if (!e.repeat) toggleAuto(); return; }
+    if (e.key === 'F4') { e.preventDefault(); if (!e.repeat) giveHint(); return; }
     var dm = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -9, ArrowDown: 9 }[e.key];
     if (dm) { e.preventDefault(); var n = sel < 0 ? 40 : sel + dm; if (n >= 0 && n < 81 && !(dm === -1 && sel % 9 === 0) && !(dm === 1 && sel % 9 === 8)) select(n); }
     if (e.key === 'Escape') closeNote();

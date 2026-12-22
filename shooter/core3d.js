@@ -36,7 +36,7 @@
     s.score += pts; addFx(s, e.x, e.y, e.z, false); s.en.splice(s.en.indexOf(e), 1);
     while (s.score >= s.nextLife) { s.lives++; s.nextLife += s.nextLife === 20000 ? 50000 : 70000; if (!s.sim) s.ev = 'life'; }
   }
-  function startDive(s, e, delay) { e.m = M_DIVE; e.u = -(delay || 0) * e.du; e.tx = clamp(s.p.x, -SX, SX); e.tyy = clamp(s.p.y, -SY, SY); e.dir = e.col < 4 ? -1 : 1; e.fired = 0; e.du = (1 / 210) * (1 + 0.05 * Math.min(s.stage, 20)); }
+  function startDive(s, e, delay) { e.m = M_DIVE; e.u = -(delay || 0) * e.du; e.ox = e.x; e.oy = e.y; e.oz = e.z; e.tx = clamp(s.p.x, -SX, SX); e.tyy = clamp(s.p.y, -SY, SY); e.dir = e.col < 4 ? -1 : 1; e.fired = 0; e.du = (1 / 210) * (1 + 0.05 * Math.min(s.stage, 20)); }
 
   function step(s, inp) {
     inp = inp || {}; s.t++; s.ev = null;

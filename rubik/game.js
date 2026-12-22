@@ -22,7 +22,9 @@
   function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
   function hex2rgb(h) { return [parseInt(h.substr(1, 2), 16), parseInt(h.substr(3, 2), 16), parseInt(h.substr(5, 2), 16)]; }
   function fmtTime(s) { const m = Math.floor(s / 60), r = s - m * 60; return m + ':' + (r < 10 ? '0' : '') + r.toFixed(1); }
-  function loadBest() { try { return JSON.parse(lsGet('rubik_best_v1') || '{}') || {}; } catch (e) { return {}; } }
+  function loadBest() {          // 0 moves or 0 time cannot be a real record (older versions stored auto solves so): dropped when read
+    try { const all = JSON.parse(lsGet('rubik_best_v1') || '{}') || {}; for (const k in all) { const r = all[k]; if (!r || !(r.moves > 0 && r.time > 0)) delete all[k]; } return all; } catch (e) { return {}; }
+  }
 
   // ------------------------------------------------------------------ state
   const G = {
@@ -67,9 +69,10 @@
     G.hist = [];
     if (!(G.started || G.cheated)) return;
     G.mode = 'solved'; setAuto(false); G.hint = null; G.queue = [];
-    {   // every solve counts as a record, cheats included
-      const all = loadBest(), cur = all[G.key] || {}; G.newRec = false;
-      if (cur.time === undefined || G.time < cur.time) { cur.time = G.time; G.newRec = true; }
+    G.newRec = false;
+    if (!G.cheated && G.moves > 0) {   // a solve helped by auto-play or a hint sets no record (as in heli.js / sq1.js)
+      const all = loadBest(), cur = all[G.key] || {}, time = G.time || 0.001;          // (a one-move solve takes no time: stored as > 0, see loadBest)
+      if (cur.time === undefined || time < cur.time) { cur.time = time; G.newRec = true; }
       if (cur.moves === undefined || G.moves < cur.moves) { cur.moves = G.moves; G.newRec = true; }
       all[G.key] = cur; lsSet('rubik_best_v1', JSON.stringify(all));
     }
@@ -418,6 +421,7 @@
   }
   function draw(now) {
     const cw = S.cw, ch = S.ch, fs = Math.max(11 * S.dpr, Math.min(cw * 0.04, 22 * S.dpr));
+    const bot = ch - NT.height() * S.dpr, hy = Math.min(ch * 0.935, bot - fs * 1.7);          // (keep the texts and the new-game button above the notation panel)
     const g = ctx.createRadialGradient(cw / 2, ch * 0.5, cw * 0.05, cw / 2, ch * 0.5, Math.max(cw, ch) * 0.8);
     g.addColorStop(0, '#2b3a55'); g.addColorStop(1, '#0c1018'); ctx.fillStyle = g; ctx.fillRect(0, 0, cw, ch);
     drawPuzzle(now);
@@ -430,9 +434,9 @@
     if (G.mode === 'scramble') msg = T.scr;
     else if (G.hint && G.hint.phase === 'wait' || G.auto && G.P.meta.solver === 'kociemba' && !CS.plan || G.auto && G.P.meta.solver === 'reduce4' && !R4.failed && !(R4.plan && R4.sigs.indexOf(sigOf(G.col)) >= 0)) msg = (G.P.meta.solver === 'kociemba' && !CS.ready && !CS.failed || G.P.meta.solver === 'reduce4' && !R4.ready && !R4.failed) ? T.prep : T.wait;
     if (msg) txt(msg, cw / 2, ch * 0.88, fs, '#ffd866');
-    if (G.mode !== 'solved') { txt(T.hint, cw / 2, ch * 0.935, fs * 0.8, '#7f8aa3'); txt(T.keys, cw / 2, ch * 0.935 + fs * 1.15, fs * 0.8, '#68738b'); }
+    if (G.mode !== 'solved') { txt(T.hint, cw / 2, hy, fs * 0.8, '#7f8aa3'); txt(T.keys, cw / 2, hy + fs * 1.15, fs * 0.8, '#68738b'); }
     if (G.mode === 'solved') {
-      const bw = cw * 0.92, bh = fs * 6.4, bx = (cw - bw) / 2, by = ch - bh - fs * 0.4;
+      const bw = cw * 0.92, bh = fs * 6.4, bx = (cw - bw) / 2, by = bot - bh - fs * 0.4;
       ctx.fillStyle = 'rgba(8,12,22,0.82)'; ctx.fillRect(bx, by, bw, bh); ctx.strokeStyle = '#ffd866'; ctx.lineWidth = 2; ctx.strokeRect(bx, by, bw, bh);
       txt(T.solved, cw / 2, by + fs * 1.2, fs * 1.6, '#ffd866', 'center', true);
       txt(T.moves + ' ' + G.moves + '   ' + T.time + ' ' + fmtTime(G.time), cw / 2, by + fs * 2.9, fs, '#fff');
@@ -485,6 +489,7 @@
   }
   canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
   canvas.addEventListener('pointerdown', function (e) {
+    if (e.isPrimary === false) return;          // (a second finger must not cancel or take over the turn of the first one)
     try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
     const p = pos(e);
     if (G.mode === 'solved' && S.btn && p.x >= S.btn.x && p.x <= S.btn.x + S.btn.w && p.y >= S.btn.y && p.y <= S.btn.y + S.btn.h) { newGame(); return; }
@@ -496,6 +501,7 @@
     if (c >= 0) { S.down = { c: c, x: p.x, y: p.y, done: false }; S.drag = null; } else view();
   });
   canvas.addEventListener('pointermove', function (e) {
+    if (e.isPrimary === false) return;
     const p = pos(e), d = S.down;
     if (d && !d.done) {
       const dx = p.x - d.x, dy = p.y - d.y;
@@ -516,17 +522,18 @@
     const step = 2 * Math.PI / G.P.bands[lv.b].n, k = Math.round(lv.x / step);
     lv.settle = { from: lv.x, to: k * step, k: k, t: 0, dur: 0.1 + 0.1 * Math.min(1, Math.abs(k * step - lv.x) / step) };
   }
-  window.addEventListener('pointerup', function () { S.down = null; S.drag = null; endLive(); });
-  window.addEventListener('pointercancel', function () { S.down = null; S.drag = null; endLive(); });
+  window.addEventListener('pointerup', function (e) { if (e.isPrimary === false) return; S.down = null; S.drag = null; endLive(); });
+  window.addEventListener('pointercancel', function (e) { if (e.isPrimary === false) return; S.down = null; S.drag = null; endLive(); });
   window.addEventListener('keydown', function (e) {
     const k = e.key;
     if (e.ctrlKey && (k === 'z' || k === 'Z') && !e.shiftKey) { e.preventDefault(); undo(); } else if (e.ctrlKey && (k === 'y' || k === 'Y' || ((k === 'z' || k === 'Z') && e.shiftKey))) { e.preventDefault(); redo(); }
     if (k === 'ArrowLeft') { S.held.l = 1; e.preventDefault(); } else if (k === 'ArrowRight') { S.held.r = 1; e.preventDefault(); }
     else if (k === 'ArrowUp') { S.held.u = 1; e.preventDefault(); } else if (k === 'ArrowDown') { S.held.d = 1; e.preventDefault(); }
     if (window.parent === window) {      // standalone page: handle the cheat keys here (inside the shell they are forwarded to it)
-      if (k === 'F2') { e.preventDefault(); newGame(); } else if (k === 'F3') { e.preventDefault(); window.toggleAuto(); } else if (k === 'F4') { e.preventDefault(); window.giveHint(); }
+      if (e.repeat && /^F[234]$/.test(k)) e.preventDefault(); else if (k === 'F2') { e.preventDefault(); newGame(); } else if (k === 'F3') { e.preventDefault(); window.toggleAuto(); } else if (k === 'F4') { e.preventDefault(); window.giveHint(); }
     }
   });
+  window.addEventListener('blur', function () { S.held.l = S.held.r = S.held.u = S.held.d = 0; });          // (the keyup is lost when the focus leaves with an arrow held)
   window.addEventListener('keyup', function (e) { const k = e.key; if (k === 'ArrowLeft') S.held.l = 0; if (k === 'ArrowRight') S.held.r = 0; if (k === 'ArrowUp') S.held.u = 0; if (k === 'ArrowDown') S.held.d = 0; });
 
   // ------------------------------------------------------------------ main loop

@@ -74,7 +74,7 @@
     var srt = function (a) { return a.sort(function (x, y) { return x - y; }); };
     var s = { carry: carry || 1, cup: [null, null], ppeokStreak: [0, 0], seed: seed >>> 0, first: first, hands: [srt(h0), srt(h1)], field: f, stock: deck.slice(28).reverse(), cap: [[], []],
       turn: first, phase: 'play', goCount: [0, 0], goScore: [0, 0], shakes: [0, 0], shaken: [{}, {}], skips: [0, 0],
-      ppeok: {}, ppeokCnt: [0, 0], cur: null, ev: [], cands: null, result: null, n: 0 };
+      ppeok: {}, ppeokCnt: [0, 0], cupLock: false, cur: null, ev: [], cands: null, result: null, n: 0 };
     /* chongtong: 4 cards of one month in a hand wins at once with 10 points */
     var ct = [0, 1].filter(function (q) { return has4(s.hands[q]); });
     if (ct.length) { var w = ct.indexOf(first) >= 0 ? first : ct[0]; s.phase = 'over'; s.result = { winner: w, draw: false, base: 10, goBonus: 0, goMul: 1, shakeMul: 1, bak: [], special: 'chongtong', carry: s.carry, pts: 10 * s.carry, sc: [0, 0] }; }
@@ -87,13 +87,15 @@
     cards.forEach(function (id) { rm(s.field, id); s.cap[p].push(id); s.cur.got.push(id); });
   }
   function steal(s, p, n) {
-    var o = 1 - p, got = 0, j, pile = s.cap[o];
+    var o = 1 - p, got = 0, j, pile = s.cap[o], cupJunk = score(pile, s.cup[o]).cupPi;   /* the cup counted as double junk can be taken too */
     while (n-- > 0) {
       j = -1;
       for (i = 0; i < pile.length; i++) if (CLS[pile[i]] === 'J' && SUB[pile[i]] !== 'd') { j = i; break; }
       if (j < 0) for (i = 0; i < pile.length; i++) if (CLS[pile[i]] === 'J') { j = i; break; }
+      if (j < 0 && cupJunk) j = pile.indexOf(CUP);   /* last: ordinary double junk goes first */
       if (j < 0) break;
-      var id = pile.splice(j, 1)[0]; s.cap[p].push(id); s.cur.got.push(id); s.cur.stolen.push(id); got++;
+      var id = pile.splice(j, 1)[0]; s.cap[p].push(id);
+      if (id === CUP) { s.cupLock = true; s.cup[o] = null; s.cup[p] = true; }   /* taken as junk: it stays junk */ s.cur.got.push(id); s.cur.stolen.push(id); got++;
     }
     return got;
   }
@@ -108,6 +110,7 @@
     var fm = fieldOf(s, m);
     capture(s, p, [first].concat(fm));
     if (s.ppeok[m] != null) { var o = s.ppeok[m]; delete s.ppeok[m]; steal(s, p, o === p ? 2 : 1); ev(s, o === p ? 'selfeat' : 'eat', p); }
+    else { steal(s, p, 1); ev(s, 'stack', p); }      /* three of a month dealt to the table */
   }
   function play(s, cid) {
     if (s.phase !== 'play' || s.hands[s.turn].indexOf(cid) < 0) return false;
@@ -242,7 +245,9 @@
   }
   function cup(s, pi) {
     var p = s.turn;
-    if ((s.phase !== 'play' && s.phase !== 'go') || s.cap[p].indexOf(CUP) < 0) return false;
+    if ((s.phase !== 'play' && s.phase !== 'go') || s.cupLock || s.cap[p].indexOf(CUP) < 0) return false;
+    var sc = score(s.cap[p], !!pi).total;
+    if (s.phase === 'go' && (sc < 7 || sc <= s.goScore[p])) return false;   /* the Go / Stop choice must stay valid */
     s.cup[p] = !!pi; s.n++; s.ev = []; return true;
   }
   function apply(s, a) {
@@ -308,7 +313,7 @@
       target = a0 >= a1 ? fm[0] : fm[1];
       sc = cv(s, p, cid) + Math.max(a0, a1) + 1 + pf * (Math.min(a0, a1) + 5);
     } else {
-      sc = cv(s, p, cid) + fm.reduce(function (t, x) { return t + cv(s, p, x); }, 0) + (s.ppeok[m] != null ? (s.ppeok[m] === p ? 9 : 5) : 0);
+      sc = cv(s, p, cid) + fm.reduce(function (t, x) { return t + cv(s, p, x); }, 0) + (s.ppeok[m] != null && s.ppeok[m] === p ? 9 : 5);
       target = fm[0];
     }
     if (fm.length >= 1 && s.field.length === fm.length) sc += 3;   /* sweep chance */

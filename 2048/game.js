@@ -25,7 +25,8 @@
   var DIRS = { left: [0, -1], right: [0, 1], up: [-1, 0], down: [1, 0] };
 
   var R = 4, C = 4, level = 1, cell = 72, gap = 6;
-  var grid = [], score = 0, best = 0, over = false, won = false, nid = 1, spawnN = 1, lastMove = 0;
+  var grid = [], score = 0, best = 0, over = false, won = false, nid = 1, spawnN = 1, lastMove = 0, overT = 0;
+  var gen = 0, asking = false, hints = 0;   // gen: board changes; a move computed for an older board is dropped
   var elBoard = document.getElementById('board'), elArea = document.getElementById('area');
 
   function key() { return R + 'x' + C; }
@@ -89,11 +90,12 @@
     return false;
   }
   function newGame() {
+    stopAuto();          // a new game (or a new size) is played by hand until auto-solve is chosen again
     layout();
     grid = []; for (var r = 0; r < R; r++) { grid.push([]); for (var c = 0; c < C; c++) grid[r].push(null); }
-    score = 0; over = false; won = false; best = loadBest(key());
+    score = 0; over = false; won = false; best = loadBest(key()); gen++; hints = 0;
     spawnN = Math.max(1, Math.round(Math.sqrt(R * C) / 4));
-    document.getElementById('over').style.display = 'none';
+    clearTimeout(overT); document.getElementById('over').style.display = 'none';
     spawn(spawnN + 1);
     showScore(); markLevel();
   }
@@ -122,7 +124,7 @@
     });
     if (kill.length) moved = true;
     if (!moved) return;
-    grid = ng;
+    grid = ng; gen++;
     for (var r3 = 0; r3 < R; r3++) for (var c3 = 0; c3 < C; c3++) if (grid[r3][c3]) place(grid[r3][c3], r3, c3);
     kill.forEach(function (k) { place(k[0], k[1][0], k[1][1]); k[0].el.style.zIndex = 0; setTimeout(function () { if (k[0].el.parentNode) k[0].el.parentNode.removeChild(k[0].el); }, 130); });
     setTimeout(function () {                                                   // the merged tiles change their number once the others have arrived
@@ -137,7 +139,7 @@
     if (!canMove()) {
       over = true;
       document.getElementById('overTxt').textContent = T.over; document.getElementById('overSub').textContent = T.retry;
-      setTimeout(function () { document.getElementById('over').style.display = 'flex'; }, 350);
+      overT = setTimeout(function () { document.getElementById('over').style.display = 'flex'; }, 350);
     }
   }
   function toast(s) { var e = document.getElementById('toast'); e.textContent = s; e.style.opacity = 1; setTimeout(function () { e.style.opacity = 0; }, 2200); }
@@ -146,15 +148,16 @@
   document.addEventListener('keydown', function (e) {
     if (e.target && /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
     var m = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down', a: 'left', d: 'right', w: 'up', s: 'down', A: 'left', D: 'right', W: 'up', S: 'down' }[e.key];
-    if (m) { e.preventDefault(); move(m); return; }
-    if (e.key === 'F2') { e.preventDefault(); newGame(); }
-    if (e.key === 'F3') { e.preventDefault(); toggleAuto(); }
-    if (e.key === 'F4') { e.preventDefault(); giveHint(); }
+    if (m && !(e.ctrlKey || e.altKey || e.metaKey)) { e.preventDefault(); move(m); return; }
+    if (e.key === 'F2') { e.preventDefault(); if (!e.repeat) newGame(); }
+    if (e.key === 'F3') { e.preventDefault(); if (!e.repeat) toggleAuto(); }
+    if (e.key === 'F4') { e.preventDefault(); if (!e.repeat) giveHint(); }
   });
-  var sx = 0, sy = 0, sdown = false;
-  elArea.addEventListener('pointerdown', function (e) { sx = e.clientX; sy = e.clientY; sdown = true; });
+  var sx = 0, sy = 0, sdown = false, sid = 0;
+  elArea.addEventListener('pointerdown', function (e) { if (e.button !== 0) return; sx = e.clientX; sy = e.clientY; sid = e.pointerId; sdown = true; });
+  window.addEventListener('pointercancel', function (e) { if (e.pointerId === sid) sdown = false; });
   window.addEventListener('pointerup', function (e) {
-    if (!sdown) return; sdown = false;
+    if (!sdown || e.pointerId !== sid) return; sdown = false;
     var dx = e.clientX - sx, dy = e.clientY - sy, ax = Math.abs(dx), ay = Math.abs(dy);
     if (Math.max(ax, ay) < 20) return;
     move(ax > ay ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up'));
@@ -163,24 +166,33 @@
 
   // ---- Cheat > solve automatically: the trained value network (ai.js) plays one slide every AUTO_MS ----
   var autoT = 0, AUTO_MS = 140;
+  // ask the network for the current board; the answer comes at once, or later (big boards: worker thread)
+  function ask(use) {
+    var g = []; for (var r = 0; r < R; r++) { g.push([]); for (var c = 0; c < C; c++) g[r].push(grid[r][c] ? grid[r][c].v : 0); }
+    var board = gen, auto = autoT;
+    asking = true;
+    AI2048.chooseAsync(g, function (d) {
+      asking = false;
+      if (board === gen && auto === autoT) use(d);
+      if (hints > 0) { hints--; window.giveHint(); }
+    });
+  }
   function autoStep() {
     if (over || !window.AI2048 || !AI2048.ready()) { stopAuto(); return; }
-    var g = []; for (var r = 0; r < R; r++) { g.push([]); for (var c = 0; c < C; c++) g[r].push(grid[r][c] ? grid[r][c].v : 0); }
-    var d = AI2048.choose(g);
-    if (!d) { stopAuto(); return; }
-    move(d);
+    if (asking) return;
+    ask(function (d) { if (d) move(d); else stopAuto(); });
   }
   function stopAuto() { if (autoT) { clearInterval(autoT); autoT = 0; } mark('auto', false); }
   // hint: the trained policy makes exactly ONE move for you (the best one it sees), then stops
   window.giveHint = function () {
     if (over || autoT || !window.AI2048 || !AI2048.ready()) return;
-    var g = []; for (var r = 0; r < R; r++) { g.push([]); for (var c = 0; c < C; c++) g[r].push(grid[r][c] ? grid[r][c].v : 0); }
-    var d = AI2048.choose(g); if (d) move(d);
+    if (asking) { hints++; return; }
+    ask(function (d) { if (d) move(d); });
   };
   window.toggleAuto = function () {
     if (autoT) { stopAuto(); return; }
     if (over) newGame();
-    autoT = setInterval(autoStep, AUTO_MS); mark('auto', true);
+    hints = 0; autoT = setInterval(autoStep, AUTO_MS); mark('auto', true);
   };
   function mark(cls, on) {
     var a = document.querySelector('.menu-' + (cls === 'auto' ? 'autosolve' : cls) + ' .mi-label'); if (!a) return;

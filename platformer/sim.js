@@ -21,7 +21,7 @@ function fireOn(f, c) { return ((f + c * 17) % 130) < 55; }   // timed fire jet 
 var IN = { L: 1, R: 2, J: 4, RUN: 8, DN: 16, UP: 32, SPIN: 64 };
 // Hero physics constants (px per frame, 60 fps): walk / run / P-meter speed, accelerations, jump, gravity up / cut / down, timers.
 var P = { WALK: 1.4, RUN: 2.2, PRUN: 2.75, PMAX: 64, ACCG: 0.12, ACCA: 0.07, FRIC: 0.14, JUMP: -6.3, JRUN: 0.5, GUP: 0.28, GCUT: 0.7, GDN: 0.55, MAXFALL: 7.5,
-          COY: 5, JBUF: 6, PW: 12, SH: 14, BH: 24, INV: 100, ACTIVE: 340, STAR: 600, POIS: 180 };
+          COY: 6, JBUF: 9, CORN: 4, APEX: 1.2, APEXK: 0.6, APEXA: 1.6, FAST: 9.5, FASTG: 0.25, LANDK: 0.8, PW: 12, SH: 14, BH: 24, INV: 100, ACTIVE: 340, STAR: 600, POIS: 180 };
 // Enemy type ids (e.t). Types >= 9 are only simulated near the hero (see P.ACTIVE in updEnemy).
 var E = { WALKER: 0, SPIKY: 1, FLYER: 2, BEETLE: 3, BULLET: 4, CRUSH: 5, GHOST: 6, PLANT: 7, BOSS: 8, SWIM: 9, CHASER: 10, FMINE: 11, WHALE: 12, JELLY: 13, CLAM: 14, SWOOP: 15, FLOCK: 16, BALLOON: 17, SHOOTER: 18, BIRD: 19, SPARK: 20, LEAPFISH: 21, EMBER: 22, ROLL: 23, SQUID: 24, STRIDER: 25, PUFFER: 26, EEL: 27, BIGBALL: 28, THROWER: 29, FLOUNDER: 30, GULL: 31, LANDMINE: 42, PILLBUG: 32, HOPPER: 33, MOLE: 34, SHIELDER: 35, BOMBBUG: 36, BAT: 37, STORMCLOUD: 38, HORNET: 39, BOMBER: 40, SPIDER: 41 };   // LEAPFISH: leaps out of water / poison (killable); EMBER: leaps out of lava (fire-proof, cannot be stomped)
 // Air meter (frames) while swimming; when it runs out the hero takes drown damage periodically.
@@ -182,7 +182,7 @@ function ropeSolve(st0, g, maxCombos, nBest) {
 function clone(st) {
   var c = {}, k; for (k in st) c[k] = st[k];
   c.p = {}; for (k in st.p) c.p[k] = st.p[k]; if (c.p.rope) c.p.rope = { i: c.p.rope.i, L: c.p.rope.L, th: c.p.rope.th, w: c.p.rope.w };
-  var en = new Array(st.en.length), i, px = st.p.x; for (i = 0; i < en.length; i++) { var s = st.en[i]; if (st.share && (st.L.vgoal ? (Math.abs(s.x - px) > 450 || Math.abs(s.y - st.p.y) > 320) : Math.abs(s.x - px) > 600)) { en[i] = s; continue; } var e = {}; for (k in s) e[k] = s[k]; en[i] = e; } c.en = en;
+  var en = new Array(st.en.length), i; for (i = 0; i < en.length; i++) { var s = st.en[i], e = {}; for (k in s) e[k] = s[k]; en[i] = e; } c.en = en;
   c.it = st.it.length ? st.it.map(function (s) { var e = {}; for (var k in s) e[k] = s[k]; return e; }) : [];
   c.fb = st.fb.length ? st.fb.map(function (s) { return { x: s.x, y: s.y, vx: s.vx, vy: s.vy, life: s.life, k: s.k }; }) : [];
   c.ep = st.ep.length ? st.ep.map(function (s) { return { x: s.x, y: s.y, vx: s.vx, vy: s.vy, life: s.life }; }) : [];
@@ -730,13 +730,17 @@ function step(st, inp) {
     if (inW) maxv *= p.fin > 0 ? 1.0 : 0.65;
     if (dir) {
       var tv = dir * maxv, acc = p.ground ? (onIce ? P.ACCG * 0.3 : P.ACCG) : P.ACCA; if (p.ground && dir * p.vx < 0) acc *= (onIce ? 1 : 2);
+      // air control peaks at the top of a jump: steering is sharper while the hero floats, so a jump can be aimed mid-air
+      if (!p.ground && !inW && Math.abs(p.vy) < P.APEX) acc *= P.APEXA;
+      // non-linear ground acceleration: a standing start is half-strength (heavy first step), full strength from half speed up, so the run-up feels weighted without slowing top speed
+      if (p.ground && !onIce && dir * p.vx >= 0) acc *= 0.5 + 0.5 * Math.min(1, 2 * Math.abs(p.vx) / maxv);
       if (p.vx < tv) p.vx = Math.min(tv, p.vx + acc); else if (p.vx > tv) p.vx = Math.max(tv, p.vx - (p.ground ? P.FRIC : 0.015));
       p.face = dir;
     } else if (p.ground) { var fr2 = onIce ? P.FRIC * 0.12 : P.FRIC * (p.duck ? 0.22 : 1); if (p.vx > 0) p.vx = Math.max(0, p.vx - fr2); else p.vx = Math.min(0, p.vx + fr2); }
     // --- jump / swim
     if (p.ground) p.coy = P.COY; else if (p.coy > 0) p.coy--;
     if (jEdge) p.jbuf = P.JBUF; else if (p.jbuf > 0) p.jbuf--;
-    if (inW) {
+    if (inW) { p.jbuf = 0;   // a jump pressed just before entering the water must not fire on the way out
       if (jump) p.vy = Math.max(p.vy - (p.fin > 0 ? 0.5 : 0.30), p.fin > 0 ? -3.2 : -1.9); else p.vy = Math.min(p.vy + 0.10, 1.3);
       if (jEdge && !p.ground) ev(st, 'swim', p.x, p.y);
     } else {
@@ -748,7 +752,11 @@ function step(st, inp) {
       }
       if (p.wing > 0 && !p.ground) { if (jump) p.vy = Math.max(p.vy - 0.55, -2.8); else if (down) p.vy = Math.min(p.vy + 0.3, 3); else p.vy = Math.min(p.vy, 1.2); }
       var g = p.vy < 0 ? ((jump || p.tcd > 18) ? P.GUP : P.GCUT) : P.GDN;
-      p.vy = Math.min(inMud ? 1.6 : P.MAXFALL, p.vy + g);
+      if (Math.abs(p.vy) < P.APEX) g *= P.APEXK;   // apex hang: gravity eases off around the top of the arc, so jumps float a moment before dropping (non-linear y speed)
+      // fast-fall: a small hero holding Down in the air drops faster (the big hero uses the ground pound instead)
+      var fastFall = down && !p.big && p.vy > 0;
+      if (fastFall) g += P.FASTG;
+      p.vy = Math.min(inMud ? 1.6 : fastFall ? P.FAST : P.MAXFALL, p.vy + g);
       if (p.pw === 3 && !p.ground && p.vy > 1.0 && jump) { p.vy = 1.0; p.glide = true; } else p.glide = false;
     }
     if (p.spin > 0) p.spin--;
@@ -785,7 +793,8 @@ function step(st, inp) {
     if (p.vy >= 0) {
       if (p.pound && boxHit(st, p.x, ny, p.w, p.h) && poundBreak(st, p, Math.floor((ny + p.h - 1e-4) / TS)) && !boxHit(st, p.x, ny, p.w, p.h)) { p.y = ny; }
       else if (boxHit(st, p.x, ny, p.w, p.h)) {
-        var rr0 = Math.floor((ny + p.h - 1e-4) / TS); p.y = rr0 * TS - p.h; p.ground = true; if (p.pound) { p.pound = 0; ev(st, 'thud', p.x + p.w / 2, p.y + p.h); }
+        var rr0 = Math.floor((ny + p.h - 1e-4) / TS), impact = p.vy; p.y = rr0 * TS - p.h; p.ground = true; if (p.pound) { p.pound = 0; ev(st, 'thud', p.x + p.w / 2, p.y + p.h); }
+        if (!wasGround && impact > 3 && !p.pound) p.vx *= P.LANDK;   // landing skid: a hard landing sheds a little run speed, so it reads as weight rather than sliding on
         if (tileAt(st, Math.floor((p.x + p.w / 2) / TS), rr0) === T.SPRING && p.vy > 1) { p.vy = jump ? -11.8 : -8.8; p.ground = false; ev(st, 'spring', p.x, p.y + p.h); } else p.vy = 0;
       } else if ((p.mini || p.star > 0) && !down && miniSurface(st, p, ny)) {
         var rrw = Math.floor((ny + p.h - 1e-4) / TS); p.y = rrw * TS - p.h; p.ground = true; p.vy = 0;
@@ -793,10 +802,22 @@ function step(st, inp) {
         var landed = false;
         for (var mi = 0; mi < st.mo.length; mi++) { var q1 = mp1[mi], mw = L.movers[mi].w;
           if (movOn(st, mi, f + 1) && p.x + p.w > q1.x + 1 && p.x < q1.x + mw - 1 && prevB <= q1.y + 2 + Math.max(0, q1.y - mp0[mi].y) && ny + p.h >= q1.y) { p.y = q1.y - p.h; p.vy = 0; p.ground = true; p.mv = mi; landed = true; if (L.movers[mi].kind === 8) { p.vy = jump ? -11.4 : -8.6; p.ground = false; p.mv = -1; ev(st, 'spring', p.x, p.y + p.h); } break; } }
+        // ledge forgiveness: feet that just miss the top corner of a block (within CORN px, toward the held direction first) are slid onto it and land
+        if (!landed && !p.climb && !p.pound && !p.ground) {
+          var ldir = dir || (p.vx >= 0 ? 1 : -1);
+          for (var ln = 1; ln <= P.CORN && !landed && p.vx * ldir >= 0; ln++) { var lx2 = p.x + ldir * ln;   // only forward: never back onto the ledge just walked off
+            var lY = Math.floor((ny + p.h - 1e-4) / TS) * TS - p.h;   // where the feet would stand on the block: the body must be clear there and at the start (so no slide into a wall)
+            if (lY >= p.y && boxHit(st, lx2, ny, p.w, p.h) && !boxHit(st, lx2, lY, p.w, p.h) && !boxHit(st, lx2, p.y, p.w, p.h)) { p.x = lx2; p.y = lY; p.vy = 0; p.ground = true; landed = true; } }
+        }
         if (!landed) p.y = ny;
       }
     } else {
-      if (boxHit(st, p.x, ny, p.w, p.h)) { var r = Math.floor(ny / TS); p.y = (r + 1) * TS; p.vy = 0; bump(st, r); } else p.y = ny;
+      if (boxHit(st, p.x, ny, p.w, p.h)) {
+        // corner correction: a head that clips the edge of a block is slid sideways past the corner (up to CORN px, toward the held direction first) instead of stopping dead
+        var cdir = dir || (p.vx >= 0 ? 1 : -1), nudged = false;
+        for (var cn = 1; cn <= P.CORN && !nudged; cn++) for (var cs = 0; cs < 2 && !nudged; cs++) { var cx2 = p.x + (cs ? -cdir : cdir) * cn; if (!boxHit(st, cx2, ny, p.w, p.h)) { p.x = cx2; p.y = ny; nudged = true; } }
+        if (!nudged) { var r = Math.floor(ny / TS); p.y = (r + 1) * TS; p.vy = 0; bump(st, r); }
+      } else p.y = ny;
     }
     // --- slopes: stand on the highest of the two feet
     if (p.vy >= 0 || p.ground || inW) {

@@ -43,6 +43,7 @@ ul.menu { min-width: 150px; width: max-content; }
       <li>
         <a href="#" data-access-key="g" data-t="game">게임</a>
         <ul class="menu">
+          <li onclick="return runMenu(function(){ newGame(); });"><a href="#"><span class="mi-label" data-t="newg">　새 게임</span><span class="mi-key">F2</span></a></li>
           <li onclick="event.preventDefault();event.stopPropagation();return false;" style="cursor:default;">
             <a href="#" onclick="event.preventDefault();event.stopPropagation();return false;" style="cursor:default;" data-t="theme">　테마...</a>
             <ul class="menu">
@@ -150,9 +151,9 @@ ul.menu { min-width: 150px; width: max-content; }
 <script>
 (function () {
   var KO = /^ko/i.test(navigator.language || 'ko');
-  var T = KO ? { game: '게임', cheat: '　치트...', auto: '　자동으로 풀기', theme: '　테마...', full: '　전체화면', exit: '　끝내기(X)', help: '도움말', how: '　게임 방법(H)', other: '　다른 게임', mine: '　지뢰찾기', sudoku: '　스도쿠', poly: '　폴리큐브(테트리스)', howT: '게임 방법', ok: '확인',
+  var T = KO ? { game: '게임', newg: '　새 게임', cheat: '　치트...', auto: '　자동으로 풀기', theme: '　테마...', full: '　전체화면', exit: '　끝내기(X)', help: '도움말', how: '　게임 방법(H)', other: '　다른 게임', mine: '　지뢰찾기', sudoku: '　스도쿠', poly: '　폴리큐브(테트리스)', howT: '게임 방법', ok: '확인',
     help1: '공을 튕겨 블록을 깨세요. 공은 하나뿐입니다: 처음 쏠 때 점수가 0점에서 시작하고, 공이 떨어지면 그대로 게임 오버이며 점수가 확정됩니다.<br><b>블록</b>: 검정 = 2번, 흰색 = 3번, 회색 = 5번 쳐야 깨집니다. 나머지(채도 100%의 색)는 1번. 맞을 때마다 균열이 생깁니다.<br><b>줄</b>: 항상 5줄이 유지됩니다. 가장 아랫줄을 다 깨면 모든 블록이 한 줄 내려오고 맨 위에 새 줄이 생깁니다(공이 그 자리에 있으면 비켜날 때까지 기다립니다). 점수: 줄을 다 지우면 +100, 블록을 한 번 칠 때마다 +2, 1초가 지날 때마다 −1(점수는 음수가 될 수 있음).<br><b>2D</b>: 판(패들)은 마우스 버튼을 누른 채 드래그할 때(터치는 대고 밀 때)만 움직입니다. 누르고 움직이지 않으면(탭) 발사, Space도 발사입니다.<br><b>3D</b>: 바닥의 판으로 공을 위로 쳐 올립니다. 판 근처를 누르고 밀면 판 이동, 판이 아닌 곳을 누르고 밀면 시점 회전입니다(오른쪽 버튼 드래그도 회전). 왼쪽 아래의 지도는 시점과 함께 회전하는 바닥 지도이고, 지도를 눌러도 판이 그 자리로 갑니다.<br>게임 &gt; 테마에서 2D / 3D를 고릅니다.' }
-  : { game: 'Game', cheat: '　Cheat...', auto: '　Solve Automatically', theme: '　Theme...', full: '　Fullscreen', exit: '　Exit(X)', help: 'Help', how: '　How to Play(H)', other: '　Other Games', mine: '　Minesweeper', sudoku: '　Sudoku', poly: '　Polycube (Tetris)', howT: 'How to play', ok: 'OK',
+  : { game: 'Game', newg: '　New Game', cheat: '　Cheat...', auto: '　Solve Automatically', theme: '　Theme...', full: '　Fullscreen', exit: '　Exit(X)', help: 'Help', how: '　How to Play(H)', other: '　Other Games', mine: '　Minesweeper', sudoku: '　Sudoku', poly: '　Polycube (Tetris)', howT: 'How to play', ok: 'OK',
     help1: 'Bounce the ball and break bricks. There is only one ball: the score starts from 0 when you shoot it, and when it falls the game is over and the score is final.<br><b>Bricks</b>: black = 2 hits, white = 3, gray = 5; every other brick (a fully saturated colour) = 1. Cracks show the damage.<br><b>Rows</b>: five rows are always kept. When the bottom row is cleared every brick moves down one row and a new row appears at the top (if the ball is in that spot the new row waits until it is clear). Score: +100 for every row you clear completely, +2 for every hit on a brick, -1 for every second that passes (the score can go negative).<br><b>2D</b>: the paddle moves only while you hold the mouse button and drag (touch: put a finger down and slide). A tap / click without dragging launches the ball, and so does Space.<br><b>3D</b>: bounce the ball up from the floor paddle. Press near the paddle and slide to move it; press anywhere else and slide to rotate the view (right-button drag rotates too). The map at the bottom left is the floor map: it rotates with the view, and pressing it puts the paddle there.<br>Choose 2D / 3D in Game &gt; Theme.' };
   document.documentElement.lang = KO ? 'ko' : 'en';
   [].forEach.call(document.querySelectorAll('[data-t]'), function (e) { var k = e.getAttribute('data-t'); if (T[k] !== undefined) e.textContent = T[k]; });
@@ -175,22 +176,38 @@ ul.menu { min-width: 150px; width: max-content; }
     mb.find('.ui-state-open').removeClass('ui-state-open'); mb.find('> li').removeClass('ui-state-active ui-state-hover ui-state-focus');
     mb.find('.menu').hide().attr('aria-hidden', 'true').attr('aria-expanded', 'false');
   }
-  window.runMenu = function (fn) { closeMenus(); setTimeout(fn, 0); return false; };
-  window.closeDlg = function (id) { document.getElementById(id).style.display = 'none'; };
-  window.openDlg = function (id) { document.getElementById(id).style.display = 'block'; };
+  window.runMenu = function (fn) { closeMenus(); setTimeout(function () { fn(); focusGame(); }, 0); return false; };
+  // keyboard focus belongs to the game frame (after a load, a menu command, a closed dialog); the keys do nothing outside it
+  function focusGame() { try { document.getElementById('game').contentWindow.focus(); } catch (e) {} }
+  window.closeDlg = function (id) { document.getElementById(id).style.display = 'none'; if (id === 'helpWin') holdGame(false); focusGame(); };
+  window.openDlg = function (id) { document.getElementById(id).style.display = 'block'; if (id === 'helpWin') holdGame(true); };
+  // the game frame is called directly; if the browser forbids that (file:// pages are cross-origin) a message is sent instead
+  function callGame(name, msg, arg) {
+    const fr = document.getElementById('game'); let w, fn;
+    try { w = fr.contentWindow; fn = w[name]; if (typeof fn !== 'function') throw new Error('x'); } catch (e) { try { fr.contentWindow.postMessage(msg, '*'); } catch (e2) {} return undefined; }
+    return fn.call(w, arg);
+  }
+  var held = false;                                    // the game waits while How to Play is open
+  function holdGame(on) { held = on; callGame('setHold', { atariCmd: 'hold', on: on }, on); }
+  window.addEventListener('message', function (e) { const m = e.data; if (m && m.atari === 'auto' && e.source === document.getElementById('game').contentWindow) markAuto(!!m.on); });
+  window.newGame = function () { callGame('newGame', { atariCmd: 'new' }); markAuto(false); };          // F2; auto play goes off
   window.toggleAuto = function () {                    // the game inside the frame plays itself with the trained policy (also bound to F3)
-    try { const w = document.getElementById('game').contentWindow; const on = w.toggleAuto && w.toggleAuto(); markAuto(!!on); } catch (e) {}
+    const on = callGame('toggleAuto', { atariCmd: 'auto' }); if (on !== undefined) markAuto(!!on);      // (by message the frame reports its state back by message too)
+    focusGame();
   };
+  window.markAuto = markAuto;                          // the game frame reports its own changes of the auto play
   function markAuto(on) { const a = document.querySelector('.menu-autosolve .mi-label'); if (a) a.textContent = (on ? '✓ ' : '\u3000') + a.textContent.replace(/^[✓\u2713]\s*/, '').replace(/^\u3000/, ''); }
-  document.addEventListener('keydown', function (e) { if (e.key === 'F3') { e.preventDefault(); window.toggleAuto(); } });
+  window.addEventListener('keydown', function (e) { if (e.repeat && /^F[2-5]$/.test(e.key)) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);      // a held F key acts once
+  document.addEventListener('keydown', function (e) { if (e.key === 'F2') { e.preventDefault(); window.newGame(); } else if (e.key === 'F3') { e.preventDefault(); window.toggleAuto(); } });
   window.goFullscreen = function () { var el = document.getElementById('mainwin'); if (el.requestFullscreen) el.requestFullscreen(); };
   $(function () {
     if ($('.menu-bar').length) $('.menu-bar').menubar();
     $('.window').draggable({ handle: '.title' });
     $('#mainwin .title-button.minimize').on('click', function () { $('#mainwin').hide(); });
     $('#mainwin .title-button.close').on('click', function () { $('#mainwin').css('visibility', 'hidden'); });
-    document.getElementById('game').addEventListener('load', function () { try { this.contentWindow.document.addEventListener('pointerdown', closeMenus); } catch (e) {} });
+    document.getElementById('game').addEventListener('load', function () { if (held) holdGame(true); focusGame(); try { this.contentWindow.document.addEventListener('pointerdown', closeMenus); } catch (e) {} });
     var g = new URLSearchParams(location.search).get('theme'); if (g === '3d') setTheme('3d');
+    focusGame();
   });
 })();
 </script>

@@ -32,7 +32,9 @@ function mulberry32(a) { return DP.mulberry32(a); }
 /* ---------- auto-solver / hint executor ---------- */
 var auto = { on: false, hint: false, phase: 'idle', gen: null, steps: null, i: 0, cur: null, cutT: null, failures: 0, restarts: 0, exec: false, valid: false, watch0: 0, fell: false, predicted: 0, startSimT: 0, cursor: null, info: null, cutEv: null, hintCut: false, runningAtPlan: false };
 function autoActive() { return auto.on || auto.hint; }
-function resetAutoPlan() { auto.timed = null; auto.timedBase = null; auto.phase = 'idle'; auto.gen = null; auto.steps = null; auto.i = 0; auto.cur = null; auto.cutT = null; auto.valid = false; auto.cursor = null; auto.fell = false; auto.cutEv = null; auto.hintCut = false; if (preview && preview.__auto) preview = null; }
+var pool = null;                                 // planpool.js: workers for the search (null / dead -> the search runs here, as before)
+try { pool = DP.makePool ? DP.makePool() : null; } catch (e) {}
+function resetAutoPlan() { if (pool) pool.cancel(); auto.timed = null; auto.timedBase = null; auto.phase = 'idle'; auto.gen = null; auto.steps = null; auto.i = 0; auto.cur = null; auto.cutT = null; auto.valid = false; auto.cursor = null; auto.fell = false; auto.cutEv = null; auto.hintCut = false; if (preview && preview.__auto) preview = null; }
 function markAuto(on) { try { window.parent !== window && window.parent.setAutoMark && window.parent.setAutoMark(on); } catch (e) {} }
 function userChanged() {
   if (auto.exec) return;
@@ -42,7 +44,7 @@ function userChanged() {
 function beginPlan() {
   var snap = sim.snapshot();
   auto.runningAtPlan = running; auto.startSimT = sim.simT; auto.cur = null;
-  auto.gen = DP.plan(level, snap, running);
+  auto.gen = DP.plan(level, snap, running, { pool: pool && pool.begin(seed0, levelNo, level.checksum) });
   auto.phase = 'planning'; setStatus(TX.thinking);
 }
 function pumpPlan(budget) {
@@ -52,7 +54,7 @@ function pumpPlan(budget) {
   if (r.done) planDone(r.value);
 }
 function planDone(res) {
-  auto.info = res; auto.gen = null;
+  auto.info = res; auto.gen = null; if (pool) pool.cancel();
   if (!res.ok) { noSolution(); return; }
   var steps = [], cutEv = null;
   auto.timed = [];
@@ -136,6 +138,7 @@ function autoTick() {
 }
 function toggleAuto() {
   auto.on = !auto.on;
+  if (!auto.on && auto.phase === 'planning') resetAutoPlan();      // the world waits while planning: drop the search, or it stays frozen until the search ends
   if (auto.on) { auto.hint = false; if (auto.phase === 'hold') auto.phase = 'exec'; auto.failures = 0; auto.restarts = 0; setStatus(TX.thinking); }
   else { if (auto.phase !== 'planning') { auto.cur = null; if (preview && preview.__auto) preview = null; auto.cursor = null; } if (auto.phase === 'exec') auto.phase = 'hold'; setStatus(running ? TX.hintRun : TX.hint0); }
   markAuto(auto.on);
@@ -161,13 +164,13 @@ function loadLevel(sd, L, keepAuto) {
   seed0 = sd >>> 0; levelNo = L; prog.last = L; if (L > prog.furthest) prog.furthest = L; saveProg();
   level = DP.genLevel(seed0, L);
   sim = new DP.Sim(level); sim.onStroke = prepStroke; history = []; ckpt = null;
-  running = false; won = false; winT = 0; fallT = 0; failing = false; failT = 0; particles = []; preview = null; swipeFx = null;
+  running = false; won = false; winT = 0; fallT = 0; failing = false; failT = 0; particles = []; preview = null; drawing = null; swipeFx = null; if (!keepAuto) auto.hint = false;      // a stroke being drawn or a pending hint belongs to the old board
   var f = auto.failures, r = auto.restarts; resetAutoPlan(); if (keepAuto) { auto.failures = f; auto.restarts = r; } else { auto.failures = 0; auto.restarts = 0; }
   staticDirty = true; updateHud(); setStatus(TX.hint0 + (level.rope ? TX.hintRope : ''));
   try { var u = new URL(location.href); u.searchParams.set('seed', seed0); u.searchParams.set('level', L); history.replaceState(null, '', u.toString()); } catch (e) {}
 }
 function restartLevel(fromAuto) { loadLevel(seed0, levelNo, fromAuto === true); return true; }
-function newGame() { var sd = 1 + Math.floor(Math.random() * 99999); prog = freshProg(sd); persist = true; loadLevel(sd, 1); return true; }
+function newGame() { var sd = 1 + Math.floor(Math.random() * 99999); prog = freshProg(sd); persist = true; auto.on = false; markAuto(false); loadLevel(sd, 1); return true; }
 function stepLevel(dir) { var t = levelNo + dir; if (t < 1 || t > prog.furthest) return false; closePicker(); loadLevel(seed0, t); return true; }
 function gotoLevel(t) { if (t < 1 || t > prog.furthest) return false; closePicker(); loadLevel(seed0, t); return true; }
 function openPicker() {
@@ -191,6 +194,21 @@ function addStroke(raw) {
   return st;
 }
 var history = [];
+// A checkpoint restore builds a new Sim with new objects: the undo history is stored by stroke id / rope path / pin position and looked up again.
+function saveHistory() {
+  return history.map(function (a) {
+    if (a.t === 'stroke') return sim.strokes.indexOf(a.st) >= 0 ? { t: a.t, id: a.st.id } : null;
+    if (a.t === 'rope') return sim.ropes.indexOf(a.rope) >= 0 ? { t: a.t, P: a.rope.spec.P } : null;
+    return sim.pins.indexOf(a.pin) >= 0 ? { t: a.t, type: a.pin.type, x: a.pin.x, y: a.pin.y } : null;
+  }).filter(Boolean);
+}
+function loadHistory(saved) {
+  return saved.map(function (h) {
+    if (h.t === 'stroke') { var st = sim.strokes.filter(function (q) { return q.id === h.id; })[0]; return st && { t: h.t, st: st }; }
+    if (h.t === 'rope') { var rope = sim.ropes.filter(function (r) { return !r.level && r.spec.P === h.P; })[0]; return rope && { t: h.t, rope: rope }; }
+    var pin = sim.pins.filter(function (p) { return p.type === h.type && p.x === h.x && p.y === h.y; })[0]; return pin && { t: h.t, pin: pin };
+  }).filter(Boolean);
+}
 function undoStroke() {
   while (history.length) {
     var a = history.pop();
@@ -274,7 +292,7 @@ function cutSwipe(p, q) {
   userChanged();
   return true;
 }
-var resetFlash = 0, boostT = -999, boostFx = null, failing = false, failT = 0;
+var resetFlash = 0, flashText = '', boostT = -999, boostFx = null, failing = false, failT = 0;
 function ballHit(x, y) { return Math.hypot(x - sim.bx, y - sim.by) <= BALL_R + 6; }
 function boostBall() {                       // press on the ball: +3 m/s along its velocity (toward a star / up-right when almost at rest)
   if (!running || won) return false;
@@ -298,14 +316,14 @@ function stepOnce() {
   if (!running || auto.phase === 'planning') return;
   sim.step();
   if (sim.wrong && !won) { failing = true; failT = 60; setStatus(TX.wrong); sim.events = []; return; }
-  if (sim.events.length) { sim.events.forEach(function (e) { if (e === 'star') { burst(sim.bx, sim.by, 16); updateHud(); if (!sim.won) ckpt = sim.snapshot(); } else if (e === 'port') { var lp = sim.lastPort; portFx = { from: lp.from, to: lp.to, ci: lp.ci, life: 1 }; for (var pi = 0; pi < 14; pi++) particles.push({ x: lp.to.x, y: lp.to.y, vx: (Math.random() - 0.5) * 260, vy: (Math.random() - 0.5) * 260, life: 0.7, rot: Math.random() * 6, c: pi % 2 ? '#ffffff' : (lp.ci % 2 ? '#e8861c' : '#2e86ab') }); } else if (e === 'ouch') { for (var oi = 0; oi < 18; oi++) particles.push({ x: sim.bx, y: sim.by, vx: (Math.random() - 0.5) * 360, vy: -Math.random() * 300, life: 0.9, rot: Math.random() * 6, c: oi % 2 ? '#e63946' : '#7a0f1a' }); setStatus(TX.ouch); } }); sim.events = []; }
+  if (sim.events.length) { sim.events.forEach(function (e) { if (e === 'star') { burst(sim.bx, sim.by, 16); updateHud(); if (!sim.won) { ckpt = sim.snapshot(); ckpt.history = saveHistory(); } } else if (e === 'port') { var lp = sim.lastPort; portFx = { from: lp.from, to: lp.to, ci: lp.ci, life: 1 }; for (var pi = 0; pi < 14; pi++) particles.push({ x: lp.to.x, y: lp.to.y, vx: (Math.random() - 0.5) * 260, vy: (Math.random() - 0.5) * 260, life: 0.7, rot: Math.random() * 6, c: pi % 2 ? '#ffffff' : (lp.ci % 2 ? '#e8861c' : '#2e86ab') }); } else if (e === 'ouch') { for (var oi = 0; oi < 18; oi++) particles.push({ x: sim.bx, y: sim.by, vx: (Math.random() - 0.5) * 360, vy: -Math.random() * 300, life: 0.9, rot: Math.random() * 6, c: oi % 2 ? '#e63946' : '#7a0f1a' }); setStatus(TX.ouch); } }); sim.events = []; }
   if (!won) {
     if (sim.won) { won = true; winT = 90; burst(sim.bx, sim.by, 40); prog.cleared[levelNo] = 1; if (levelNo + 1 > prog.furthest) prog.furthest = levelNo + 1; saveProg(); if (levelNo > best) { best = levelNo; try { localStorage.setItem('doodle_best', String(best)); } catch (e) {} } updateHud(); }
     else {
       if (sim.dead() && !fallT) fallT = 60;
       if (fallT && --fallT === 0) {
-        if (ckpt) { var keepRun = autoActive(); sim = new DP.Sim(level, ckpt); sim.onStroke = prepStroke; sim.strokes.forEach(prepStroke); history = []; sim.events = []; failing = false; if (!keepRun) running = false; staticDirty = true; updateHud(); setStatus(TX.ckptBack); resetFlash = 1; }
-        else { sim.respawn(); sim.events = []; updateHud(); setStatus(TX.starsReset); resetFlash = 1; }
+        if (ckpt) { var keepRun = autoActive(); sim = new DP.Sim(level, ckpt); sim.onStroke = prepStroke; sim.strokes.forEach(prepStroke); history = loadHistory(ckpt.history); sim.events = []; failing = false; if (!keepRun) running = false; staticDirty = true; updateHud(); setStatus(TX.ckptBack); resetFlash = 1; flashText = ''; }
+        else { sim.respawn(); sim.events = []; updateHud(); setStatus(TX.starsReset); resetFlash = 1; flashText = TX.starsReset; }
       }
     }
   } else if (--winT <= 0) { loadLevel(seed0, levelNo + 1, false); }
@@ -421,7 +439,7 @@ function drawRope(c) {
       else { c.setLineDash([4, 4]); c.strokeStyle = '#ecd9ae'; c.lineWidth = 2; c.stroke(); c.setLineDash([]); }
     }
     if (!lv) [['attA', 0], ['attB', rec.spec.P.length - 1]].forEach(function (q) {
-      var att = rec[q[0]]; if (!att) return; var pt = sim.attachWorld(att, rec.spec.P[q[1]]);
+      var att = rec[q[0]]; if (!att || (att.kind === 'stroke' && sim.strokes.indexOf(att.st) < 0) || (att.kind === 'peg' && sim.pins.indexOf(att.pin) < 0)) return; var pt = sim.attachWorld(att, rec.spec.P[q[1]]);
       c.beginPath(); c.arc(pt[0], pt[1], 4.2, 0, 6.3); c.fillStyle = '#f9f5ea'; c.globalAlpha = 1; c.fill(); c.lineWidth = 2.2; c.strokeStyle = INK; c.stroke();
     });
   });
@@ -632,7 +650,7 @@ function render(ts) {
     ctx.globalAlpha = Math.min(1, p.life * 1.5); sparklePath(ctx, p.x, p.y, 6 + 6 * p.life, p.rot); ctx.fillStyle = p.c; ctx.fill(); ctx.strokeStyle = INK; ctx.lineWidth = 1.2; ctx.stroke();
   }
   ctx.globalAlpha = 1;
-  if (resetFlash > 0) { resetFlash -= 0.02; ctx.save(); ctx.globalAlpha = Math.min(0.28, resetFlash * 0.3); ctx.fillStyle = '#ffd166'; ctx.fillRect(-offx / sc, -offy / sc, cw / sc, ch / sc); ctx.globalAlpha = Math.min(1, resetFlash * 1.5); ctx.translate(W / 2, 120); ctx.font = 'bold 40px "Comic Sans MS","Noto Sans KR",sans-serif'; ctx.textAlign = 'center'; ctx.lineWidth = 8; ctx.strokeStyle = '#f9f5ea'; ctx.lineJoin = 'round'; ctx.strokeText(TX.starsReset, 0, 0); ctx.fillStyle = '#e63946'; ctx.fillText(TX.starsReset, 0, 0); ctx.restore(); }
+  if (resetFlash > 0) { resetFlash -= 0.02; ctx.save(); ctx.globalAlpha = Math.min(0.28, resetFlash * 0.3); ctx.fillStyle = '#ffd166'; ctx.fillRect(-offx / sc, -offy / sc, cw / sc, ch / sc); ctx.globalAlpha = Math.min(1, resetFlash * 1.5); ctx.translate(W / 2, 120); ctx.font = 'bold 40px "Comic Sans MS","Noto Sans KR",sans-serif'; ctx.textAlign = 'center'; ctx.lineWidth = 8; ctx.strokeStyle = '#f9f5ea'; ctx.lineJoin = 'round'; ctx.strokeText(flashText, 0, 0); ctx.fillStyle = '#e63946'; ctx.fillText(flashText, 0, 0); ctx.restore(); }
   if (failing) {
     ctx.save(); ctx.globalAlpha = 0.18 + 0.12 * Math.sin(vt * 25); ctx.fillStyle = '#e63946'; ctx.fillRect(-offx / sc, -offy / sc, cw / sc, ch / sc); ctx.globalAlpha = 1;
     ctx.translate(W / 2, 170); ctx.rotate(0.03); ctx.font = 'bold 64px "Comic Sans MS","Segoe Print","Noto Sans KR",cursive'; ctx.textAlign = 'center'; ctx.lineJoin = 'round';
@@ -689,7 +707,7 @@ var drawing = null, touches = {};
 function initInput() {
   canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
   canvas.addEventListener('pointerdown', function (e) {
-    e.preventDefault(); touches[e.pointerId] = 1;
+    e.preventDefault(); window.focus(); touches[e.pointerId] = 1;      // preventDefault also stops the click from focusing the frame, so the keys would not arrive
     var w = toWorld(e);
     if (e.button !== 2 && Object.keys(touches).length === 1 && running && !won && ballHit(w[0], w[1])) { boostBall(); drawing = null; preview = null; return; }
     if (mode === 'pin' && e.button !== 2 && Object.keys(touches).length === 1) { pinAt(w[0], w[1]); return; }
@@ -704,7 +722,7 @@ function initInput() {
   canvas.addEventListener('pointermove', function (e) {
     if (!drawing) return;
     var w = toWorld(e);
-    if (drawing.erase) { eraseSweep(drawing.last, w); drawing.last = w; drawing.pts.push(w); if (drawing.pts.length > 30) drawing.pts.shift(); return; }
+    if (drawing.erase) { if (e.pointerId !== drawing.id) return; eraseSweep(drawing.last, w); drawing.last = w; drawing.pts.push(w); if (drawing.pts.length > 30) drawing.pts.shift(); return; }
     if (drawing.rope) { if (e.pointerId === drawing.id) { var lr = drawing.pts[drawing.pts.length - 1]; if (Math.hypot(w[0] - lr[0], w[1] - lr[1]) >= 3 && drawing.pts.length < 900) drawing.pts.push(w); } return; }
     if (e.pointerId !== drawing.id) return;
     var l = drawing.pts[drawing.pts.length - 1];
@@ -774,7 +792,7 @@ window.toggleAuto = toggleAuto; window.giveHint = giveHint;
 window.getLevelInfo = function () { return { level: levelNo, seed: seed0 }; };
 window.__dp = {
   DP: DP,
-  get sim() { return sim; }, get level() { return level; }, get strokes() { return sim.strokes; }, get ball() { return sim.ball; }, get stars() { return sim.stars; }, get auto() { return auto; },
+  get sim() { return sim; }, get level() { return level; }, get strokes() { return sim.strokes; }, get ball() { return sim.ball; }, get stars() { return sim.stars; }, get auto() { return auto; }, get pool() { return pool; },
   set manual(v) { manual = !!v; }, get manual() { return manual; },
   load: loadLevel, restart: restartLevel, newGame: newGame, addStroke: addStroke, undo: undoStroke, erase: eraseAt, sweep: eraseSweep, strokeAt: strokeAt, start: startSim, cut: cutSwipe, get prog() { return prog; }, openPicker: openPicker, stepLevel: stepLevel, gotoLevel: gotoLevel, readProg: readProg, addRope: function (A, B) { var path = Array.isArray(A[0]) ? A : [A, B]; var f = path[0], l = path[path.length - 1], aa = attachAt(f[0], f[1]), ab = attachAt(l[0], l[1]); path = path.map(function (q) { return q.slice(); }); if (aa && aa.snap) path[0] = aa.snap.slice(); if (ab && ab.snap) path[path.length - 1] = ab.snap.slice(); var r = sim.addRopePath(path, aa, ab); if (r) { history.push({ t: 'rope', rope: r }); userChanged(); } return r; }, attachAt: attachAt, terrainAt: terrainAt, pinAt: pinAt, boost: boostBall, get pins() { return sim.pins; },
   step: function (n) { for (var i = 0; i < (n || 1); i++) { stepOnce(); if (running) autoTick(); else autoTick(); } },

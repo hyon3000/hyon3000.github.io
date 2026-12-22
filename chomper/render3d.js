@@ -56,8 +56,8 @@ R.draw = function (G, dt) {
   }
   const farV = [fwd[0] > 0 ? hi[0] : lo[0], fwd[1] > 0 ? hi[1] : lo[1], fwd[2] > 0 ? hi[2] : lo[2]];
   for (let a = 0; a < 3; a++) boxFace(a, farV[a], 'rgba(150,120,255,0.20)', 'rgba(60,30,120,0.16)', true);
-  // the floor (bottom, y = lo) is always shown: a cyan grid when it is not a far face
-  if (fwd[1] <= 0) boxFace(1, lo[1], 'rgba(70,217,255,0.32)', 'rgba(0,160,255,0.06)', true);
+  // the floor (bottom, y = lo) is always shown as a cyan grid (over the far-face grid when it is the far face; the only floor when looking up)
+  boxFace(1, lo[1], 'rgba(70,217,255,0.32)', 'rgba(0,160,255,0.06)', true);
   // chosen layer (the chomper's y): outline of the horizontal slab
   const P0 = sim.pos(sim.chomper, [0, 0, 0]);
   ctx.strokeStyle = 'rgba(127,240,224,0.35)'; ctx.lineWidth = 1.2 * U; ctx.setLineDash([4 * U, 4 * U]); ctx.beginPath();

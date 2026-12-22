@@ -704,6 +704,7 @@
                     if (!this.playing) {
                         this.loadSounds();
                         this.playing = true;
+                        this.time = getTimeStamp();     // (resuming after a pause: otherwise update() catches up on the whole pause, up to 250 ms of game time)
                         this.update();
                         if (window.errorPageController) {
                             errorPageController.trackEasterEgg();
@@ -781,10 +782,10 @@
          * RequestAnimationFrame wrapper.
          */
         scheduleNextUpdate: function () {
-            if (!this.updatePending) {
-                this.updatePending = true;
-                this.raqId = requestAnimationFrame(this.update.bind(this));
-            }
+            // one frame loop only: play() can run twice (visibilitychange and focus), and update() always comes here with the flag cleared
+            cancelAnimationFrame(this.raqId);
+            this.updatePending = true;
+            this.raqId = requestAnimationFrame(this.update.bind(this));
         },
 
         /**

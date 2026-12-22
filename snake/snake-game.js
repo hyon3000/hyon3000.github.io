@@ -73,7 +73,8 @@ function startGame() { autoNext = 0; autoDec = null; G.mode = 'play'; G.hint = n
 function newGame() { sim.reset(); G.hint = null; G.cam.tYaw = G.cam.tPitch = null; startGame(); G.autoRestartAt = 0; }
 function endGame() {
   const P = sim.player; G.mode = 'over'; G.final = { len: Math.round(P.mass), kills: P.kills, why: sim.events.length ? sim.events[sim.events.length - 1].why : '' };
-  if (G.final.len > G.best) { G.best = G.final.len; saveBest(); }
+  if (G.final.len > G.best) G.best = G.final.len;
+  saveBest();                                   // the in-run save is throttled, so G.best can be unsaved here
   G.autoRestartAt = sim.time + 1.8; G.hint = null;
 }
 function tick(dt) {
@@ -109,7 +110,7 @@ function tick(dt) {
 G.tick = tick;
 
 // ---- public hooks (shell menu / F-keys) ----
-window.newGame = function () { newGame(); };
+window.newGame = function () { if (G.auto) { G.auto = false; reportAuto(); } newGame(); };      // New Game turns auto-play off (its own restart keeps it on)
 window.toggleAuto = function () {
   G.auto = !G.auto; autoNext = 0; autoDec = null; G.hint = null;
   if (G.auto && G.mode !== 'play') { if (G.mode === 'start') newGame(); else startGame(); }
@@ -168,9 +169,9 @@ canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel
 const KMAP = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down', a: 'left', d: 'right', w: 'up', s: 'down', A: 'left', D: 'right', W: 'up', S: 'down' };
 window.addEventListener('keydown', function (e) {
   if (embedded() && /^F[2345]$/.test(e.key)) return;               // the shell forwards F2..F5 itself (handling them here too would toggle twice)
-  if (e.key === 'F2') { e.preventDefault(); newGame(); return; } if (e.key === 'F3') { e.preventDefault(); window.toggleAuto(); return; } if (e.key === 'F4') { e.preventDefault(); window.giveHint(); return; }
+  if (e.key === 'F2') { e.preventDefault(); window.newGame(); return; } if (e.key === 'F3') { e.preventDefault(); window.toggleAuto(); return; } if (e.key === 'F4') { e.preventDefault(); window.giveHint(); return; }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
-  if (G.mode !== 'play' && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); if (G.mode === 'start') newGame(); else startGame(); return; }
+  if (G.mode !== 'play' && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); if (e.repeat) return; if (G.mode === 'start') newGame(); else startGame(); return; }
   const m = KMAP[e.key];
   if (m) {
     e.preventDefault();

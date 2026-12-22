@@ -137,7 +137,56 @@
     return [0.5, 0.6];
   }
 
+  /* WebAssembly version of the loop in generateJS (wasm-src/nonogram.cpp, built into nonogram-wasm.js).
+     Same random numbers => same puzzle. Anything missing or failing => the JS loop, silently. */
+  var wasm; // undefined = not tried yet, null = unavailable
+  var rndNow = null;
+  function loadWasm() {
+    if (wasm !== undefined) return wasm;
+    wasm = null;
+    try {
+      var bin = atob(g.NONOGRAM_WASM_B64), bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      wasm = new WebAssembly.Instance(new WebAssembly.Module(bytes), { env: { rnd: function () { return rndNow(); } } }).exports;
+    } catch (e) {}
+    return wasm;
+  }
+  function generateWasm(x, L, rnd, dr, maxTries, maxIter) {
+    var total = L.total, nl = L.lines.length, buf = x.memory.buffer, i, j, at;
+    var lineStart = new Int32Array(buf, x.ptr_lineStart(), nl + 1), cellStart = new Int32Array(buf, x.ptr_cellStart(), total + 1);
+    var lineCells = new Int32Array(buf, x.ptr_lineCells(), total * L.dim), cellLines = new Int32Array(buf, x.ptr_cellLines(), total * L.dim);
+    for (i = 0, at = 0; i < nl; i++) { lineStart[i] = at; var c = L.lines[i].cells; for (j = 0; j < c.length; j++) lineCells[at++] = c[j]; }
+    lineStart[nl] = at;
+    for (i = 0, at = 0; i < total; i++) { cellStart[i] = at; var b = L.byCell[i]; for (j = 0; j < b.length; j++) cellLines[at++] = b[j]; }
+    cellStart[total] = at;
+    rndNow = rnd;
+    if (!x.generate(nl, total, dr[0], dr[1], maxTries, maxIter)) return { found: null };
+    var sol = new Int8Array(new Int8Array(buf, x.ptr_sol(), total));
+    return { found: { sol: sol, clues: computeClues(L, sol), tries: x.tries(), flips: x.flips() } };
+  }
+
   function generate(dim, dimsIn, opts) {
+    opts = opts || {};
+    var rnd = opts.rng || Math.random, L = mkLines(dim, dimsIn), total = L.total, dr = opts.density || densityRange(dim, L.n, total);
+    var maxTries = opts.maxTries || 2000, maxIter = Math.max(dim === 3 ? 80 : 60, Math.round(total / 8));
+    // limits of the module's fixed buffers and bit masks (the game's largest boards are far below them)
+    var x = L.n <= 62 && total <= 4096 && L.lines.length <= 1024 ? loadWasm() : null;
+    if (x) {
+      var t0 = Date.now(), drawn = [];
+      try {
+        var w = generateWasm(x, L, function () { var v = rnd(); drawn.push(v); return v; }, dr, maxTries, maxIter).found;
+        if (w) w.ms = Date.now() - t0;
+        return w;
+      } catch (e) {
+        wasm = null; // give the JS loop the numbers already taken, so a seeded game stays the same
+        var k = 0, src = rnd;
+        opts = { rng: function () { return k < drawn.length ? drawn[k++] : src(); }, density: opts.density, maxTries: opts.maxTries };
+      }
+    }
+    return generateJS(dim, dimsIn, opts);
+  }
+
+  function generateJS(dim, dimsIn, opts) {
     opts = opts || {};
     var rnd = opts.rng || Math.random, L = mkLines(dim, dimsIn), total = L.total, dr = opts.density || densityRange(dim, L.n, total);
     var t0 = Date.now(), tries = 0, flips = 0, i;
@@ -215,5 +264,5 @@
   }
 
   g.NG = { mkLines: mkLines, normDims: normDims, runsOf: runsOf, computeClues: computeClues, sameClue: sameClue, solveLine: solveLine, propagate: propagate,
-    generate: generate, mulberry: mulberry, findStep: findStep, lineBad: lineBad, densityRange: densityRange };
+    generate: generate, generateJS: generateJS, mulberry: mulberry, findStep: findStep, lineBad: lineBad, densityRange: densityRange };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -134,23 +134,27 @@
   function newGame() { SH.startGame(s); paused = false; hintT = 0; }
   function startIfIdle() { if (s.phase === 'title' || (s.phase === 'over' && s.ph > 60)) { newGame(); return true; } return false; }
   window.addEventListener('keydown', function (e) {
+    if (e.ctrlKey || e.altKey || e.metaKey) return;      // browser shortcuts (Ctrl+P, Ctrl+arrow ...) are not game keys
     if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space'].indexOf(e.code) >= 0) e.preventDefault();
     keys[e.code] = true;
     if (e.repeat) return;
     if (e.code === 'Space' || e.code === 'Enter') startIfIdle(); else if (e.code === 'KeyP') togglePause();
   });
   window.addEventListener('keyup', function (e) { keys[e.code] = false; });
-  window.addEventListener('blur', function () { keys = {}; });
+  window.addEventListener('blur', function () { keys = {}; ptr = null; ptrId = null; });
   function wpos(e) {      // screen -> world position on the ship plane (z = 0)
     var r = cv.getBoundingClientRect(), sx = (e.clientX - r.left) * (W / r.width), sy = (e.clientY - r.top) * (H / r.height), f = D / (0 - CAMZ + D);
     return [(sx - CX) / f + cam[0], -(sy - CY) / f + cam[1]];
   }
-  cv.addEventListener('pointerdown', function (e) { e.preventDefault(); if (startIfIdle()) return; ptr = wpos(e); try { cv.setPointerCapture(e.pointerId); } catch (x) {} });
-  cv.addEventListener('pointermove', function (e) { if (ptr !== null) ptr = wpos(e); });
-  function endPtr() { ptr = null; } cv.addEventListener('pointerup', endPtr); cv.addEventListener('pointercancel', endPtr);
+  // the last pressed primary pointer controls the ship; other fingers / the right button do not steer or fire
+  var ptrId = null;
+  cv.addEventListener('pointerdown', function (e) { e.preventDefault(); window.focus(); if (e.button !== 0) return; if (startIfIdle()) return; ptrId = e.pointerId; ptr = wpos(e); try { cv.setPointerCapture(e.pointerId); } catch (x) {} });
+  cv.addEventListener('pointermove', function (e) { if (e.pointerId === ptrId) ptr = wpos(e); });
+  function endPtr(e) { if (e.pointerId === ptrId) { ptr = null; ptrId = null; } } cv.addEventListener('pointerup', endPtr); cv.addEventListener('pointercancel', endPtr);
 
   function togglePause() { if (s.phase === 'title' || s.phase === 'over') return paused; paused = !paused; return paused; }
-  window.newGame = newGame; window.togglePause = togglePause;
+  window.newGame = function () { autoOn = false; newGame(); };      // New Game turns auto-play off (its own next game after a game over keeps it on)
+  window.togglePause = togglePause;
   window.toggleAuto = function () { autoOn = !autoOn; if (autoOn && (s.phase === 'title' || s.phase === 'over')) newGame(); return autoOn; };
   window.giveHint = function () { if (!autoOn) AI.decide(s); hintT = 120; };
   window.toggleSound = function () { soundOn = !soundOn; return soundOn; };

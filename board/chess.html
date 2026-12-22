@@ -30,7 +30,7 @@ html,body{margin:0;height:100%;overflow:hidden;background:#2b2a28;color:#eee;fon
 #promo{position:absolute;inset:0;z-index:20;background:rgba(0,0,0,.45);display:none;align-items:center;justify-content:center}
 #promo .box{background:#3a3835;border-radius:8px;padding:10px;box-shadow:0 6px 24px #000;text-align:center}
 #promo .row{display:flex;gap:6px;margin-top:6px}
-#promo button{background:#d8c7a6;border:0;border-radius:6px;width:calc(var(--bs)/8*1.05);height:calc(var(--bs)/8*1.05);font-size:calc(var(--bs)/8*.85);line-height:1;cursor:pointer;padding:0}
+#promo button{pointer-events:auto;background:#d8c7a6;border:0;border-radius:6px;width:calc(var(--bs)/8*1.05);height:calc(var(--bs)/8*1.05);font-size:calc(var(--bs)/8*.85);line-height:1;cursor:pointer;padding:0}
 #promo button:hover{background:#fff1c9}
 #side{display:flex;flex-direction:column;gap:8px;min-width:220px;max-width:340px;flex:1;min-height:0;width:100%;height:100%;overflow:hidden}
 #app.v #side{max-width:none;height:auto;flex:1;overflow-y:auto}
@@ -414,7 +414,7 @@ function isDest(sq){return dests.some(function(m){return ((m>>7)&127)===sq;});}
 
 board.addEventListener('contextmenu',function(e){e.preventDefault();});
 board.addEventListener('pointerdown',function(e){
- if(promoPending)return;
+ if(promoPending||!e.isPrimary)return;      /* first finger only */
  var sq=sqAt(e.clientX,e.clientY);if(sq<0)return;
  if(!humanTurn())return;
  if(e.button===2){if(sel>=0&&isDest(sq))tryMove(sel,sq,true);else{sel=-1;dests=[];render();}return;}
@@ -449,7 +449,11 @@ board.addEventListener('pointerup',function(e){endDrag(e,false);});
 board.addEventListener('pointercancel',function(e){endDrag(e,true);});
 
 /* ---------- public API ---------- */
-function newGame(){if(online){online.send({t:'new'});resetGame();}else if(vsAI||local)resetGame();else startOnline();}
+function newGame(){   /* the player's New Game: auto play goes off; the opponent's (online 'new') goes straight to resetGame */
+ autoOn=false;try{if(window.parent!==window&&window.parent.markAuto)window.parent.markAuto(false);}catch(e){}
+ restart();
+}
+function restart(){if(online){online.send({t:'new'});resetGame();}else if(vsAI||local)resetGame();else{render();startOnline();}}
 function resetGame(){
  gameCounted=false; notice='';jobId++;thinking=false;G.setFen(G.START);rec=[];hidePromo();drag=null;$('ghost').style.display='none';
  afterMove();
@@ -464,6 +468,7 @@ function undo(){
  afterMove();
 }
 function userTurn(){return online?G.side===myCol:vsAI?(G.side===human&&!thinking):true;}
+function autoTurn(){return !!(online||vsAI||local)&&userTurn();}   /* no opponent chosen yet: auto play waits */
 function askEngine(){
  var p;try{p=Promise.resolve(engineFn(G.getFen(),level));}catch(e){p=Promise.reject(e);}
  return p.then(function(u){return typeof u==='string'?G.fromUci(u.trim().toLowerCase()):0;});
@@ -476,13 +481,13 @@ function hint(){
  askEngine().then(function(m){if(id!==hintId||n!==rec.length||over)return;hintMv=m||null;render();}).catch(function(){});
 }
 function scheduleAuto(){
- if(!autoOn||!engineFn||over||autoPending||!userTurn())return;
+ if(!autoOn||!engineFn||over||autoPending||!autoTurn())return;
  autoPending=true;var n=rec.length;
  setTimeout(function(){
-  if(!autoOn||over||n!==rec.length||!userTurn()){autoPending=false;scheduleAuto();return;}
+  if(!autoOn||over||n!==rec.length||!autoTurn()){autoPending=false;scheduleAuto();return;}
   askEngine().then(function(m){
    autoPending=false;
-   if(!autoOn||over||n!==rec.length||!userTurn()){scheduleAuto();return;}
+   if(!autoOn||over||n!==rec.length||!autoTurn()){scheduleAuto();return;}
    if(!m)m=cur[Math.floor(Math.random()*cur.length)];
    hidePromo();doMove(m);
   }).catch(function(){autoPending=false;autoOn=false;render();});
@@ -506,7 +511,7 @@ function isOnline(){return !!online;}
 function setLevel(n){n=+n;if(n>=1&&n<=3){level=n;$('sLvl').value=n;}}
 function flipBoard(){userFlip=!userFlip;render();}
 function swapSides(){
- if(!online&&engineFn&&vsAI){human^=1;userFlip=false;newGame();}else flipBoard();
+ if(!online&&engineFn&&vsAI){human^=1;userFlip=false;restart();}else flipBoard();
 }
 function attachEngine(fn){
  if(typeof fn!=='function')return;

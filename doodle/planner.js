@@ -66,7 +66,14 @@ function buildEvents(cons, running) {
   return ev;
 }
 
-function* rollout(lv, snap, events, maxSteps) {
+function* rollout(lv, snap, events, maxSteps, pool) {
+  if (pool) {                                   // worker pool (planpool.js): same run computed elsewhere; fall through to the run here if it cannot
+    var job = pool.want(snap, events, maxSteps);
+    if (job) {
+      while (pool.waiting(job)) yield;
+      if (job.done) { if (now() > ctl.deadline) yield; return Object.assign({}, job.result); }     // a copy: callers add to the result
+    }
+  }
   var sim = new DP.Sim(lv, snap), ei = 0, maxX = sim.bx, still = 0, s, lastProg = 0, anchor = sim.bx;
   for (s = 0; s < maxSteps; s++) {
     while (ei < events.length && events[ei].t <= s) { var e = events[ei++]; if (e.type === 'stroke') sim.addStroke(e.raw); else if (e.type === 'pin') sim.addPinAt(e.x, e.y); else if (e.type === 'erase') e.ns.map(function (k) { return sim.strokes[k]; }).forEach(function (q) { if (q) sim.removeStroke(q); }); else sim.cutRope(); }
@@ -82,6 +89,15 @@ function* rollout(lv, snap, events, maxSteps) {
     if ((s & 31) === 31 && now() > ctl.deadline) yield;
   }
   return { ok: false, why: 'timeout', steps: s, maxX: maxX, got: sim.next };
+}
+function rolloutSync(lv, snap, events, maxSteps) {
+  ctl.deadline = Infinity;
+  var g = rollout(lv, snap, events, maxSteps), r;
+  do { r = g.next(); } while (!r.done);
+  return r.value;
+}
+function hint(pool, list, f) {                  // tell the pool which runs the loop that follows will ask for, in order (built only when a worker is free)
+  if (pool) pool.hint(list.map(function (x) { return function () { return f(x); }; }));
 }
 function score(r) { return r.got * 3000 + r.maxX; }
 function clone(c) { return { picks: c.picks.slice(), vars: c.vars, extras: c.extras.slice(), cut: c.cut }; }
@@ -276,10 +292,12 @@ function* liftPlan(lv, snap, opts, t0, st) {
     var cands = [];
     [-6, 0, 6].forEach(function (d) { var tc = Math.round((pk + 1 + d) / 3) * 3; if (snaps[tc] && ys[tc - 1] < by0 - 40 && cands.indexOf(tc) < 0) cands.push(tc); });
     var bestC = null;
+    function ceOf(c) { return [{ t: 0, type: 'erase', ns: [nBase, nBase + 1] }].concat(trackEvents(trackPoints(lv, [c.wp].concat(c.tail), c.sg))); }
+    function hintC(list) { hint(opts.pool, list, function (c) { return { S: c.S, events: ceOf(c), maxSteps: 1600 }; }); }
     function* tryC(c) {
-      var raw = trackPoints(lv, [c.wp].concat(c.tail), c.sg), ce = [{ t: 0, type: 'erase', ns: [nBase, nBase + 1] }].concat(trackEvents(raw));
+      var ce = ceOf(c);
       st.n++;
-      var r = yield* rollout(lv, c.S, ce, 1600); r.score = score(r);
+      var r = yield* rollout(lv, c.S, ce, 1600, opts.pool); r.score = score(r);
       if (DP.hwLog) DP.hwLog.push(['tc', c.tc, 'wp', Math.round(c.wp.x), Math.round(c.wp.y), 'sg', c.sg.join('/'), r.why, r.got, Math.round(r.maxX), r.steps].join(' '));
       if (DP.hwTry) DP.hwTry.push({ S: c.S, ce: ce, mx: r.maxX });
       if (r.ok) { var ev = fe.concat(ce.map(function (e) { var q = {}; for (var kk in e) q[kk] = e[kk]; q.t = T0 + c.tc; q.timed = true; return q; })); return done(ev, r, c.tc); }
@@ -289,28 +307,39 @@ function* liftPlan(lv, snap, opts, t0, st) {
     function sgFor(tl) { var q = []; for (var z2 = 0; z2 < tl.length; z2++) q.push(SAGS[0]); return q; }
     if (tails.length > 1) {                    // choose how to get around the obstacles with the first catch candidate
       var tcM = cands[Math.min(1, cands.length - 1)], SM = snaps[tcM], smm = new DP.Sim(lv, SM), bestT = 0, bestS = -1;
+      var tcs = tails.map(function (tl) { return { S: SM, tc: tcM, tail: tl, wp: { x: smm.bx - 30, y: smm.by + R + 8 }, sg: sgFor(tl) }; });
+      hintC(tcs);
       for (var ti = 0; ti < tails.length; ti++) {
         if (now() - t0 > maxMs) return null;
         bestC = null;
-        var res0 = yield* tryC({ S: SM, tc: tcM, tail: tails[ti], wp: { x: smm.bx - 30, y: smm.by + R + 8 }, sg: sgFor(tails[ti]) });
+        var res0 = yield* tryC(tcs[ti]);
         if (res0) return res0;
         if (bestC.score > bestS) { bestS = bestC.score; bestT = ti; }
       }
       tail = tails[bestT]; bestC = null;
     }
+    var grid = [];
     for (k = 0; k < cands.length; k++) {
       var tc = cands[k], S = snaps[tc], sm = new DP.Sim(lv, S), bpx = sm.bx, bpy = sm.by;
-      for (var xo = 0; xo < 2; xo++) for (var yo = 0; yo < 2; yo++) {
-        if (now() - t0 > maxMs) return null;
-        var res = yield* tryC({ S: S, tc: tc, tail: tail, wp: { x: bpx - 30 - xo * 30, y: bpy + R + 8 + yo * 30 }, sg: sgFor(tail) });
-        if (res) return res;
-      }
+      for (var xo = 0; xo < 2; xo++) for (var yo = 0; yo < 2; yo++) grid.push({ S: S, tc: tc, tail: tail, wp: { x: bpx - 30 - xo * 30, y: bpy + R + 8 + yo * 30 }, sg: sgFor(tail) });
+    }
+    hintC(grid);
+    for (k = 0; k < grid.length; k++) {
+      if (now() - t0 > maxMs) return null;
+      var res = yield* tryC(grid[k]);
+      if (res) return res;
     }
     for (var pass = 0; pass < 3 && bestC; pass++) {
-      var before = bestC.score, bc = bestC.c;
+      var before = bestC.score, hinted = null;
+      var hintRest = function (seg0, si0) {      // the rest of this pass, assuming nothing better turns up (hinted again when something does)
+        var c = bestC.c, list = [];
+        for (var a2 = seg0; a2 < c.sg.length; a2++) for (var b2 = a2 === seg0 ? si0 : 0; b2 < SAGS.length; b2++) if (SAGS[b2] !== c.sg[a2]) { var g2 = c.sg.slice(); g2[a2] = SAGS[b2]; list.push({ S: c.S, tc: c.tc, tail: c.tail, wp: c.wp, sg: g2 }); }
+        hinted = c; hintC(list);
+      };
       for (var seg = 0; seg < bestC.c.sg.length; seg++) for (var si = 0; si < SAGS.length; si++) {
         if (SAGS[si] === bestC.c.sg[seg]) continue;
         if (now() - t0 > maxMs) return null;
+        if (opts.pool && hinted !== bestC.c) hintRest(seg, si);
         var sg2 = bestC.c.sg.slice(); sg2[seg] = SAGS[si];
         var res2 = yield* tryC({ S: bestC.c.S, tc: bestC.c.tc, tail: bestC.c.tail, wp: bestC.c.wp, sg: sg2 });
         if (res2) return res2;
@@ -327,11 +356,16 @@ function* plan(lv, snap, running, opts) {
   var vars = feats.map(function (f) { return variants(f, lv); });
   var cons = { picks: feats.map(function () { return 0; }), vars: vars, extras: [], cut: snap.rope ? 0 : null };
   var rng = DP.mulberry32(DP.hash2(lv.seed, lv.L * 31 + snap.simT + snap.strokes.length));
-  function* ev(c) { n++; var r = yield* rollout(lv, snap, buildEvents(c, running), 1800); r.score = score(r); return r; }
+  function job(c) { return { S: snap, events: buildEvents(c, running), maxSteps: 1800 }; }
+  function withCut(base, t) { var c = clone(base); c.cut = t; return c; }
+  function withPick(base, q) { var c = clone(base); c.picks[q[0]] = q[1]; return c; }
+  function cutTimes(skip) { var a = []; for (var t = 0; t <= 150; t += 6) if (t !== skip) a.push(t); return a; }
+  function* ev(c) { n++; var r = yield* rollout(lv, snap, buildEvents(c, running), 1800, opts.pool); r.score = score(r); return r; }
   function done(c, r) { return { ok: true, cons: c, result: r, rollouts: n, ms: now() - t0, events: buildEvents(c, running) }; }
   var cur, i, r, c2;
   if (snap.rope) {                           // choose the cut time first
     var bestT = 0, bestR = null;
+    hint(opts.pool, cutTimes(null), function (t) { return job(withCut(cons, t)); });
     for (var t = 0; t <= 150 && now() - t0 <= fMs; t += 6) {
       c2 = clone(cons); c2.cut = t; r = yield* ev(c2);
       if (r.ok) return done(c2, r);
@@ -347,6 +381,13 @@ function* plan(lv, snap, running, opts) {
     for (i = 0; i < feats.length; i++) if (feats[i].x1 > cur.maxX - 20) { idx = i; break; }
     if (idx < 0) idx = feats.length - 1;
     var best = null, order = [idx, idx - 1, idx + 1].filter(function (q) { return q >= 0 && q < feats.length; });
+    if (opts.pool) {                          // the variants, then (if none helps) the other cut times
+      var base = cons, next = [];
+      order.forEach(function (q) { for (var v = 0; v < vars[q].length; v++) if (v !== base.picks[q]) next.push([q, v]); });
+      var alt = next.map(function (q) { return function () { return job(withPick(base, q)); }; });
+      if (base.cut != null) cutTimes(base.cut).forEach(function (t) { alt.push(function () { return job(withCut(base, t)); }); });
+      opts.pool.hint(alt);
+    }
     for (var oi = 0; oi < order.length; oi++) {
       var fi = order[oi];
       for (var vi = 0; vi < vars[fi].length; vi++) {
@@ -359,14 +400,20 @@ function* plan(lv, snap, running, opts) {
       if (best) break;
     }
     if (!best && cons.cut != null) {         // re-time the rope cut for the changed course
+      hint(opts.pool, cutTimes(cons.cut), function (t) { return job(withCut(cons, t)); });
       for (var t2 = 0; t2 <= 150 && now() - t0 <= fMs; t2 += 6) { if (t2 === cons.cut) continue; c2 = clone(cons); c2.cut = t2; r = yield* ev(c2); if (r.ok) return done(c2, r); if (r.score > cur.score + 5 && (!best || r.score > best.r.score)) best = { c: c2, r: r }; }
     }
     if (!best) {                              // random shooting near where the ball gave up
-      for (var k = 0; k < 40 && n <= maxRollouts && now() - t0 <= fMs; k++) {
+      var shots = [];                          // all 40 drawn first (same random numbers in the same order; the generator is not used again after a cut-short loop)
+      for (var k = 0; k < 40; k++) {
         var cx = cur.maxX - 140 + rng() * 360, gy = lv.gy(Math.max(0, Math.min(1200, cx))), raw;
         if (rng() < 0.6) { var len = 70 + rng() * 170, ang = (rng() - 0.5) * 2, cy = gy - 10 - rng() * 110; raw = line(cx - Math.cos(ang) * len / 2, cy - Math.sin(ang) * len / 2, cx + Math.cos(ang) * len / 2, cy + Math.sin(ang) * len / 2); }
         else raw = box(cx, gy - 6 - rng() * 120, 30 + rng() * 60);
-        c2 = clone(cons); c2.extras.push(raw); r = yield* ev(c2);
+        c2 = clone(cons); c2.extras.push(raw); shots.push(c2);
+      }
+      hint(opts.pool, shots, job);
+      for (k = 0; k < shots.length && n <= maxRollouts && now() - t0 <= fMs; k++) {
+        c2 = shots[k]; r = yield* ev(c2);
         if (r.ok) return done(c2, r);
         if (r.score > cur.score + 5 && (!best || r.score > best.r.score)) best = { c: c2, r: r };
       }
@@ -387,10 +434,11 @@ function* plan(lv, snap, running, opts) {
 
 function planSync(lv, snap, running, opts) {
   ctl.deadline = Infinity;
+  if (opts && opts.pool) throw new Error('planSync cannot wait for workers');
   var g = plan(lv, snap, running, opts), r;
   do { r = g.next(); } while (!r.done);
   return r.value;
 }
 DP.dbg = { obstacles: obstacles, trackEvents: trackEvents, liftEvents: liftEvents, trackPoints: trackPoints, applyEv: applyEv, LIFTS: LIFTS, clearY: clearY };
-DP.variants = variants; DP.plan = plan; DP.planSync = planSync; DP.planCtl = ctl; DP.buildEvents = buildEvents; DP.planDur = dur; DP.line = line; DP.box = box;
+DP.variants = variants; DP.rolloutSync = rolloutSync; DP.plan = plan; DP.planSync = planSync; DP.planCtl = ctl; DP.buildEvents = buildEvents; DP.planDur = dur; DP.line = line; DP.box = box;
 })();

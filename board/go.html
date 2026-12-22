@@ -159,10 +159,13 @@ function bstr(b){return Array.prototype.join.call(b,'');}
 function snapshot(){
  states.push({b:G.b.slice(),ko:G.ko,toMove:G.toMove,capB:G.capB,capW:G.capW,last:G.last,passes:G.passes,moveNo:G.moveNo,nm:mvs.length});
  seen.add(bstr(G.b));
+ dropPreview();
 }
 function restore(s){
  G.b=s.b.slice();G.ko=s.ko;G.toMove=s.toMove;G.capB=s.capB;G.capW=s.capW;G.last=s.last;G.passes=s.passes;G.moveNo=s.moveNo;mvs.length=s.nm;
+ dropPreview();
 }
+function dropPreview(){if(pending>=0){pending=-1;hover=-1;}}
 function resetBoard(){
  G.b=new Uint8Array(N*N);G.ko=-1;G.toMove=BL;G.capB=G.capW=0;G.last=-1;G.passes=0;G.moveNo=0;
  states=[];seen=new Set();mvs=[];phase='play';dead=new Uint8Array(N*N);owner=null;result=null;resultDetail='';hintPt=null;hintMsg='';flash='';
@@ -265,9 +268,8 @@ function resign(loser){
  if(tmode())recordResign(tmode(),loser);update();
 }
 function undo(){
- if(online)return false;
+ if(online||states.length<=1)return false;
  cancelJob();
- if(states.length<=1)return false;
  states.pop();
  if(isAIc(1)||isAIc(2)){while(states.length>1&&isAIc(states[states.length-1].toMove))states.pop();}
  restore(states[states.length-1]);
@@ -293,8 +295,8 @@ function callEngine(cb){
  function fin(r){if(done||id!==jobId)return;done=true;cb(r);}
  try{
   var pr=engine(st,level);
-  if(pr&&typeof pr.then==='function')pr.then(fin,function(){fin('pass');});else fin(pr);
- }catch(e){fin('pass');}
+  if(pr&&typeof pr.then==='function')pr.then(fin,function(){fin(null);});else fin(pr);
+ }catch(e){fin(null);}
 }
 function maybeAI(){
  if(!engine||phase!=='play'||!isAIc(G.toMove)||thinking)return;
@@ -307,7 +309,7 @@ function maybeAI(){
   var ok=false;
   if(r&&typeof r==='object'&&isFinite(r.x)&&isFinite(r.y)&&r.x>=0&&r.x<N&&r.y>=0&&r.y<N){ok=doMove(r.y*N+r.x)==='ok';}
   else if(r==='pass'){ok=doPass();flash='';update();return maybeAI();}
-  if(!ok){flash=t('engBad');doPass();}
+  if(!ok){doPass();flash=t('engBad');}
   update();maybeAI();
  });
 }
@@ -329,7 +331,7 @@ function hint(){
   update();
  });
 }
-var autoOn=false,autoTimer=0;
+var autoOn=false,autoTimer=0,autoJob=0;
 var markTimer=0,markDone=false,newTimer=0;
 function deadList(){var o=[];for(var p=0;p<N*N;p++)if(dead[p])o.push(p);return o;}
 function applyDeadSet(list){
@@ -359,11 +361,12 @@ function scheduleAuto(){
    startGame();netNew();
   },4000);
  }
- if(!autoOn||autoTimer||!engine||phase!=='play'||thinking||!userTurn())return;
+ if(!autoOn||autoTimer||!engine||phase!=='play'||thinking||mode()==='none'||!userTurn())return;
  autoTimer=setTimeout(function(){
   autoTimer=0;
-  if(!autoOn||!engine||phase!=='play'||thinking||!userTurn())return;
+  if(!autoOn||!engine||phase!=='play'||thinking||mode()==='none'||!userTurn())return;
   thinking=true;update();
+  autoJob=jobId+1;
   callEngine(function(r){
    thinking=false;
    var ok=false;
@@ -377,7 +380,8 @@ function scheduleAuto(){
 }
 function toggleAuto(){
  autoOn=!autoOn;
- if(!autoOn){clearTimeout(autoTimer);autoTimer=0;}
+ if(!autoOn){clearTimeout(autoTimer);autoTimer=0;if(thinking&&autoJob===jobId)cancelJob();}
+ try{if(window.parent!==window&&window.parent.markAuto)window.parent.markAuto(autoOn);}catch(e){}
  update();return autoOn;
 }
 function attachEngine(fn){
@@ -402,7 +406,7 @@ function setSize(n){
  if(online&&!online.isHost)return;
  n=+n;if(n!==9&&n!==13&&n!==19)return;
  N=n;R=Rules(n);$('selSize').value=n;
- if(n===9&&handicap>5)handicap=0;
+ if(n===9&&handicap>4)handicap=0;
  bgKey='';startGame();netNew();
 }
 function setHandicap(h){if(online&&!online.isHost)return;handicap=(+h>=2)?+h:0;startGame();netNew();}
@@ -524,10 +528,11 @@ function update(){
  $('sKomi').innerHTML=t('komi')+': <b>'+komi+'</b>';
  $('sCapB').innerHTML=t('capB')+': <b>'+G.capB+'</b>';
  $('sCapW').innerHTML=t('capW')+': <b>'+G.capW+'</b>';
- var m=flash||hintMsg||discMsg||engMsg;
+ var m=flash||hintMsg||discMsg;
+ if(!m&&G.last===-2&&phase==='play'&&!thinking&&mode()!=='none')m=t(G.toMove===BL?'white':'black')+' '+t('passed');
+ m=m||engMsg;
  if(!m&&mode()==='none'&&phase==='play')m=t('noOpp');
  if(online&&phase==='mark'&&myConf&&!oppConf)m=t('waitOpp');
- if(!m&&G.last===-2&&phase==='play')m=t(G.toMove===BL?'white':'black')+' '+t('passed');
  $('msg').textContent=m;
  $('detail').textContent=phase==='over'?resultDetail:'';
  $('markbtns').classList.toggle('hidden',phase!=='mark');
@@ -563,9 +568,10 @@ cv.addEventListener('pointermove',function(e){
  if(e.pointerType==='touch')return;
  var p=ptFromEvent(e);if(p!==hover){hover=p;draw();}
 });
-cv.addEventListener('pointerleave',function(){hover=-1;draw();});
+cv.addEventListener('pointerleave',function(e){if(e.pointerType!=='mouse'&&pending>=0)return;hover=-1;draw();});
 cv.addEventListener('pointerdown',function(e){
  e.preventDefault();
+ if(e.button>0)return;
  var p=ptFromEvent(e);
  if(e.pointerType==='touch'||e.pointerType==='pen'){
   if(phase==='play'&&canHumanMove()){
@@ -583,7 +589,7 @@ $('bResign').onclick=function(){if(online&&phase==='play')online.send({t:'resign
 $('bHint').onclick=hint;$('bAutoPlay').onclick=toggleAuto;
 $('bConfirm').onclick=function(){if(!online){confirmScore();return;}if(phase!=='mark')return;myConf=true;online.send({t:'confirm'});if(oppConf)confirmScore();else update();};
 $('bAuto').onclick=autoDead;
-function resumePlay(){if(phase==='mark'){phase='play';G.passes=0;myConf=oppConf=false;dead=new Uint8Array(N*N);owner=null;update();maybeAI();}}
+function resumePlay(){if(phase==='mark'){phase='play';G.passes=0;states[states.length-1].passes=0;myConf=oppConf=false;dead=new Uint8Array(N*N);owner=null;update();maybeAI();}}
 $('bResume').onclick=function(){if(online&&phase==='mark')online.send({t:'resume'});resumePlay();};
 $('bOnline').onclick=function(){startOnline();};
 $('selSize').onchange=function(){setSize(this.value);};
@@ -668,7 +674,7 @@ function startOnline(){
   },
   onMessage:onNetMsg,
   onClose:function(){disconnected();},
-  onCancel:function(){pairing=false;update();},
+  onCancel:function(){pairing=false;update();maybeAI();},
   onAI:engine?function(){startVsAI();}:undefined
  });
  return true;
@@ -677,7 +683,8 @@ window.startOnline=startOnline;
 window.isOnline=function(){return !!online;};
 
 /* ---------------- exports ---------------- */
-window.newGame=function(){if(online&&!online.isHost){online.send({t:'newreq'});return;}if(mode()==='none'&&!local){startOnline();return;}startGame();netNew();};
+window.newGame=function(){if(autoOn){toggleAuto();}      // New Game turns auto play off
+ if(online&&!online.isHost){online.send({t:'newreq'});return;}if(mode()==='none'&&!local){startOnline();return;}startGame();netNew();};
 window.undo=undo;
 window.toggleVsAI=toggleVsAI;
 window.isVsAI=function(){return !!(engine&&vsAI&&!online);};

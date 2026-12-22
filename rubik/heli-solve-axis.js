@@ -109,7 +109,16 @@
     const sg = sigOf(S); if (PL.failed && PL.failSig === sg) return undefined;
     const fail = (why) => { PL.failed = true; PL.failSig = sg; PL.why = why; PL.pending = false; return undefined; };
     let pre = [];
-    if (!B.latticeOk(S)) { const dj = B.dejumbleStops(S, 20000, S.cfg.n >= 5) || B.dejumble(S) || B.dejumbleExact(S) || B.dejumbleSearch(S, 6000); if (!dj) return fail('dejumble'); pre = dj; }
+    if (!B.latticeOk(S)) {          // the search runs in a worker (heli-solve-box.js); its answer is kept until the next call takes it
+      if (PL.dj && PL.dj.sig === sg) { const dj = PL.dj.path; PL.dj = null; if (!dj) return fail('dejumble'); pre = dj; }
+      else {
+        if (PL.job) { if (PL.jobSig === sg) return 'wait'; PL.job(); PL.job = null; }
+        let done = false;
+        const cancel = B.offload(S, { kind: 'chain', trust: S.cfg.n >= 5 }, (path) => { done = true; PL.job = null; PL.dj = { sig: sg, path: path }; });
+        if (!done) { PL.job = cancel; PL.jobSig = sg; return 'wait'; }
+        return next(S);
+      }
+    }
     const X = B.cloneS(S); pre.forEach((m) => H.apply(X, m));
     const ax = describe(X); if (ax.error) return fail(ax.error);
     const st = stateOf(X, ax); if (!st) return fail('state');

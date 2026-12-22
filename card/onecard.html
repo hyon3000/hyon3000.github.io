@@ -90,6 +90,7 @@ button:disabled{opacity:.45;cursor:default}
 <div class="ov" id="res"><div class="dlg"><h3 id="resT"></h3><div id="resB" style="text-align:center;line-height:1.6"></div><div class="btns"><button class="pri" id="resNew"></button><button id="resClose"></button></div></div></div>
 <div class="ov" id="help"><div class="dlg"><h3 id="helpH"></h3><div id="helpTxt"></div><div class="btns"><button id="helpX"></button></div></div></div>
 <script src="link.js"></script>
+<script src="newgame-ask.js"></script>
 <script src="onecard-core.js"></script>
 <script src="trumpface.js"></script>
 <script>
@@ -105,6 +106,7 @@ var TXT = {
   oppT: ["Opponent's turn...", '상대 차례...'],
   defT: ['Attack +%1! Defend with an attack card or draw %1.', '공격 +%1! 공격 카드로 막거나 %1장을 가져가세요.'],
   oppDefT: ['Opponent must defend or draw %1...', '상대가 막거나 %1장을 가져가야 합니다...'],
+  lastT: ['An attack card cannot be your last card: draw from the pile.', '공격 카드는 마지막 장으로 낼 수 없습니다. 더미에서 뽑으세요.'],
   drawnT: ['You drew a card you can play: tap it, or pass.', '뽑은 카드를 낼 수 있습니다: 누르거나 넘기세요.'],
   oppDrawnT: ['Opponent drew a card...', '상대가 카드를 뽑았습니다...'],
   again: ['Play again', '한 번 더'], pass: ['Pass', '넘기기'], one: ['One Card!', '원카드!'], catch: ['Catch!', '잡기!'],
@@ -127,26 +129,26 @@ var TXT = {
 function T(k, a, b) { var v = TXT[k][KO ? 1 : 0]; if (a !== undefined) v = v.replace(/%1/g, a); if (b !== undefined) v = v.replace('%2', b); return v; }
 var SUITNAME = KO ? ['스페이드', '하트', '다이아', '클로버'] : ['Spades', 'Hearts', 'Diamonds', 'Clubs'];
 var HELP = KO ? [
-  '<p><b>원카드 (2인)</b>: 카드 54장(조커 2장 포함). 각자 7장, 맨 위에 공격·특수가 아닌 카드 한 장을 놓고 시작. 먼저 패를 모두 내면 승리.</p>',
+  '<p><b>원카드 (2인)</b>: 카드 54장(조커 2장 포함). 각자 7장, 맨 위에 공격·특수가 아닌 카드 한 장을 놓고 시작. 먼저 패를 모두 내면 승리. 단, 공격 카드(2·A·조커)는 마지막 장으로 낼 수 없습니다(J·Q·K·7은 가능).</p>',
   '<p><b>내기</b>: 맨 위 카드와 같은 무늬 또는 같은 숫자를 냅니다(조커는 언제든). 낼 수 없으면(또는 원하면) 더미를 눌러 1장 뽑고, 뽑은 카드를 낼 수 있으면 바로 내거나 넘깁니다. 더미가 비면 버린 카드를 섞어 씁니다.</p>',
   '<p><b>공격</b>: 2 = +2, A = +3, ♠A = +5, 흑백 조커 = +5, 컬러 조커 = +7. 공격을 받으면 막거나 쌓인 장수만큼 가져가고(그 턴 끝) 공격은 사라집니다. 막기: 2는 2 또는 같은 무늬 A, A는 A, ♠A와 조커는 모든 공격을 막고 ♠A/조커는 조커나 ♠A로만 막습니다. 막는 카드는 무늬·숫자가 맞지 않아도 됩니다. 쌓인 공격은 계속 더해집니다.</p>',
   '<p><b>특수</b>: J·Q·K = 상대를 건너뛰어 한 번 더(2인에서는 모두 같음). 7 = 무늬를 지정. 조커 뒤에는 직전 무늬가 유지됩니다.</p>',
   '<p><b>원카드</b>: 패가 1장 남으면 「원카드!」 버튼을 눌러야 합니다(내기 전에 미리 눌러도 됩니다). 상대가 먼저 「잡기」를 누르면 2장을 받습니다. 컴퓨터는 항상 외치고, 내가 잊으면 컴퓨터가 약 2초 뒤 확률적으로 잡습니다. 패가 20장이 되면 패배(버스트).</p>',
-  '<p><b>점수</b>: 이기면 상대의 남은 카드 수만큼 점수(진 쪽은 감점). 도움말 &gt; 치트: 힌트(F4)는 낼 카드를 표시하고, 자동(F3)은 내 쪽을 컴퓨터가 대신 두며(원카드 외치기 포함) 끝나면 새 게임을 시작합니다. 어느 모드에서나 됩니다. 온라인에서 상대 패는 화면에서만 가려지므로 정직한 플레이를 전제로 합니다.</p>'
+  '<p><b>점수</b>: 이기면 상대의 남은 카드 수만큼 점수(진 쪽은 감점). 도움말 &gt; 치트: 힌트(F4)는 낼 카드를 표시하고, 자동(F3)은 내 쪽을 컴퓨터가 대신 두며(원카드 외치기 포함) 끝나면 새 게임을 시작합니다. 어느 모드에서나 됩니다. 온라인에서 게임 도중 새 게임을 누르면 상대가 수락해야 시작됩니다. 온라인에서 상대 패는 화면에서만 가려지므로 정직한 플레이를 전제로 합니다.</p>'
 ].join('') : [
-  '<p><b>One Card (2 players)</b>: 54 cards (52 + 2 jokers). 7 each; one plain card (not an attack / special) starts the discard pile. Empty your hand first to win.</p>',
+  '<p><b>One Card (2 players)</b>: 54 cards (52 + 2 jokers). 7 each; one plain card (not an attack / special) starts the discard pile. Empty your hand first to win, but an attack card (2, A, joker) cannot be your last card (J, Q, K and 7 can).</p>',
   '<p><b>Playing</b>: play a card of the same suit or rank as the top card (jokers go on anything). If you cannot (or do not want to), tap the draw pile to draw 1; if the drawn card fits you may play it at once or pass. An empty pile is refilled by reshuffling the discards.</p>',
   '<p><b>Attacks</b>: 2 = +2, A = +3, spade A = +5, black/white joker = +5, colour joker = +7. When attacked you either defend with an attack card or draw the whole stack (your turn ends and the stack is gone). Defence: a 2 is answered by any 2 or the A of the same suit, an A by any A; spade A and jokers answer any attack, and spade A / jokers can only be answered by a joker or the spade A. A defending card need not match suit or rank. Attacks add up.</p>',
   '<p><b>Specials</b>: J, Q, K = the opponent is skipped, so you play again (all the same with 2 players). 7 = you name the suit. After a joker the previous suit stays.</p>',
   '<p><b>One Card!</b>: with one card left you must press the One Card! button (you may press it before the play that leaves one card). If the opponent presses Catch first, you draw 2. The computer always calls; if you forget it catches you after about 2 s with some probability. A hand of 20 cards loses (burst).</p>',
-  '<p><b>Score</b>: the winner scores the loser\'s remaining cards (the loser loses as many). Help &gt; Cheat: Hint (F4) marks the card to play; Auto (F3) plays your side (including the One Card! call) and starts a new game after each one. Works in every mode. Online, hidden hands are only hidden by the screen, so honest play is assumed.</p>'
+  '<p><b>Score</b>: the winner scores the loser\'s remaining cards (the loser loses as many). Help &gt; Cheat: Hint (F4) marks the card to play; Auto (F3) plays your side (including the One Card! call) and starts a new game after each one. Works in every mode. Online, a new game asked for during a game starts only if the opponent accepts. Online, hidden hands are only hidden by the screen, so honest play is assumed.</p>'
 ].join('');
 window.helpHtml = HELP;
 
 /* ---------- controller state ---------- */
 var OC = window.OC, TF = window.TrumpFace;
 var S = null, mode = 'idle', me = 0, link = null, autoOn = false, hintObj = null, pendingHint = false, timer = 0, gen = 0, fast = false, speed = 1;
-var gid = 0, lastWinner = -1, notice = '', tot = loadTot(), pairing = false, preCall = false, waiting = false, pickCard = -1, fresh = -1, toastTimer = 0, resShown = false;
+var gid = 0, lastWinner = -1, notice = '', tot = loadTot(), pairing = false, preCall = false, waiting = false, pickCard = -1, fresh = -1, toastTimer = 0, resShown = false, resumeAI = false;
 var local = /[?&]ai=1/.test(location.search);
 function emptyT() { return { points: 0, wins: 0, losses: 0, draws: 0, games: 0 }; }
 function loadTot() {
@@ -164,13 +166,14 @@ function countGame(winner, pts) {     /* exactly once per game: the caller guard
 function resetTot() { if (!confirm(T('resetQ'))) return; tot[mode === 'online' ? 'online' : 'ai'] = emptyT(); saveTot(); render(); }
 function D(ms) { return fast ? 0 : ms * speed; }
 function rndSeed() { return (Math.random() * 4294967296) >>> 0; }
+var ask = NewGameAsk({ link: function () { return mode === 'online' ? link : null; }, gid: function () { return gid; }, live: function () { return !!S && S.phase !== 'over'; }, start: function () { hostNew(); } });
 function pickFirst() { return lastWinner >= 0 ? lastWinner : (Math.random() < 0.5 ? 0 : 1); }
 function sgn(n) { return (n > 0 ? '+' : '') + n; }
 function nameOf(p) { return p === me ? T('you') : (mode === 'ai' ? T('comp') : T('opp')); }
 
 /* ---------- games ---------- */
 function initGame(seed, first, g) {
-  S = OC.newState(seed, first); gid = g; hintObj = null; preCall = false; waiting = false; pickCard = -1; fresh = -1; resShown = false; notice = '';
+  S = OC.newState(seed, first); gid = g; hintObj = null; preCall = false; waiting = false; pickCard = -1; fresh = -1; resShown = false; notice = ''; ask.reset();
   $('res').style.display = 'none'; $('picker').style.display = 'none';
   render(); kick();
 }
@@ -178,24 +181,26 @@ function newLocal() { initGame(rndSeed(), pickFirst(), gid + 1); }
 function hostNew() { var seed = rndSeed(), first = pickFirst(), g = gid + 1; if (link) link.send({ t: 'new', seed: seed, first: first, gid: g }); initGame(seed, first, g); }
 function startAI() {
   if (link) { var l = link; link = null; try { l.close(); } catch (e) {} }
-  pairing = false; mode = 'ai'; me = 0; lastWinner = -1; newLocal();
+  pairing = false; resumeAI = false; ask.reset(); mode = 'ai'; me = 0; lastWinner = -1; newLocal();
 }
 function startOnline() {
   if (typeof BoardLink === 'undefined') return;
   if (link) { var l = link; link = null; try { l.close(); } catch (e) {} }
+  if (mode === 'ai') resumeAI = true;      /* Back in the opponent window goes on with this game */
+  ask.reset();
   mode = 'idle'; pairing = true; clearTimeout(timer); gen++; render();
   BoardLink.pair({
-    onOpen: function (l) { pairing = false; link = l; mode = 'online'; me = l.isHost ? 0 : 1; lastWinner = -1; S = null; notice = T('waitHost'); resShown = false; $('res').style.display = 'none'; render(); if (l.isHost) hostNew(); },
+    onOpen: function (l) { pairing = false; resumeAI = false; link = l; mode = 'online'; me = l.isHost ? 0 : 1; lastWinner = -1; S = null; notice = T('waitHost'); resShown = false; $('res').style.display = 'none'; render(); if (l.isHost) hostNew(); },
     onMessage: onMsg,
-    onClose: function () { if (mode !== 'online') return; if (S && S.phase !== 'over' && !S.counted && S.n >= 4) { S.counted = true; countGame(me, Math.max(1, S.hands[1 - me].length)); } link = null; mode = 'idle'; clearTimeout(timer); gen++; waiting = false; notice = T('disc'); $('res').style.display = 'none'; render(); setTimeout(startOnline, 0); },
-    onCancel: function () { pairing = false; render(); },
+    onClose: function () { if (mode !== 'online') return; ask.reset(); if (S && S.phase !== 'over' && !S.counted && S.n >= 4) { S.counted = true; countGame(me, Math.max(1, S.hands[1 - me].length)); } link = null; mode = 'idle'; clearTimeout(timer); gen++; waiting = false; notice = T('disc'); $('res').style.display = 'none'; render(); setTimeout(startOnline, 0); },
+    onCancel: function () { pairing = false; if (S && resumeAI) { resumeAI = false; mode = 'ai'; render(); kick(); } else if (S && mode === 'idle') startAI(); else render(); },
     onAI: startAI
   });
 }
 function onMsg(d) {
-  if (mode !== 'online' || !d) return;
+  if (mode !== 'online' || !d || ask.message(d)) return;
   if (d.t === 'new') { if (link && !link.isHost) { lastWinner = -1; initGame(d.seed >>> 0, d.first, d.gid); } }
-  else if (d.t === 'req') { if (link && link.isHost && d.gid >= gid) hostNew(); }
+  else if (d.t === 'req') { if (link && link.isHost && d.gid >= gid && (!S || S.phase === 'over')) hostNew(); }
   else if (d.t === 'a') {
     if (!S || S.phase === 'over' || S.turn === me || d.n !== S.n || !OC.apply(S, d.a)) { notice = T('desync'); render(); return; }
     afterAct();
@@ -235,7 +240,7 @@ function afterAct() {
 }
 function toast(t) { var e = $('toast'); e.textContent = t; e.classList.remove('show'); void e.offsetWidth; e.classList.add('show'); }
 function onOver() {
-  if (S.counted) return; S.counted = true;
+  if (S.counted) return; S.counted = true; ask.reset();
   var r = S.result;
   countGame(r.winner, r.pts);
   lastWinner = r.winner;
@@ -271,9 +276,10 @@ function kick() {
 }
 
 /* ---------- public API (called by the shell) ---------- */
-function newGame(auto) {
+function newGame(auto) {          // auto: started by auto-play itself
+  if (!auto && autoOn) toggleAuto();      // New Game turns auto-play off
   if (mode === 'ai') newLocal();
-  else if (mode === 'online' && link) { if (link.isHost) hostNew(); else link.send({ t: 'req', gid: gid }); }
+  else if (mode === 'online' && link) { if (ask.request()) return; if (link.isHost) hostNew(); else link.send({ t: 'req', gid: gid }); }
   else if (!auto) startOnline();
 }
 function showHint() {
@@ -340,6 +346,7 @@ $('helpX').onclick = function () { $('help').style.display = 'none'; };
 function showHelp() { $('helpH').textContent = KO ? '원카드 규칙' : 'One Card rules'; $('helpTxt').innerHTML = HELP; $('helpX').textContent = T('close'); $('help').style.display = 'flex'; }
 document.addEventListener('keydown', function (e) {
   if (window.parent !== window && window.parent.setAutoMark) return;      // inside the card shell: the shell forwards F2..F5 itself (handling them here too would toggle twice)
+  if (e.repeat && /^F[2-5]$/.test(e.key)) { e.preventDefault(); return; }     // held key: one action per press, not one per auto-repeat
   if (e.key === 'F2') { e.preventDefault(); newGame(); } else if (e.key === 'F3') { e.preventDefault(); toggleAuto(); } else if (e.key === 'F4') { e.preventDefault(); giveHint(); } else if (e.key === 'F5') { e.preventDefault(); startOnline(); }
 });
 
@@ -387,7 +394,7 @@ function render() {
   else if (S.phase === 'over') msg = S.result.winner === me ? T('win') : T('lose');
   else if (S.turn === me) {
     you = true;
-    msg = waiting ? '...' : S.phase === 'drawn' ? T('drawnT') : S.atk > 0 ? T('defT', S.atk) : T('yourT');
+    msg = waiting ? '...' : S.phase === 'drawn' ? T('drawnT') : S.atk > 0 ? T('defT', S.atk) : h.length === 1 && OC.atkVal(h[0]) ? T('lastT') : T('yourT');
     if (hintObj) msg += '  ' + T('hintT') + hintText(hintObj);
   } else msg = S.phase === 'drawn' ? T('oppDrawnT') : S.atk > 0 ? T('oppDefT', S.atk) : T('oppT');
   if (notice && S) msg = notice;

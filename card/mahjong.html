@@ -201,14 +201,21 @@ var gen = 0;       // generation counter: invalidates pending timers of an old g
 
 function fit() {
   var w = window.innerWidth - 8, h = window.innerHeight - 8 - (w < 560 ? 152 : 146);
-  var S = Math.max(280, Math.min(w, h, 1000));
-  document.documentElement.style.setProperty('--S', Math.floor(S) + 'px');
+  var S = Math.floor(Math.max(280, Math.min(w, h, 1000)));
+  document.documentElement.style.setProperty('--S', S + 'px');
+  // the rows below the table can be taller than the estimate (total line, wrapped buttons): shrink until the button bar is visible
+  for (var i = 0; i < 4 && S > 280; i++) {
+    var over = Math.ceil($('bar').getBoundingClientRect().bottom + 44 - $('acts').offsetHeight - window.innerHeight);
+    if (over <= 0) break;
+    S = Math.max(280, S - over);
+    document.documentElement.style.setProperty('--S', S + 'px');
+  }
 }
-window.addEventListener('resize', fit); fit();
+window.addEventListener('resize', fit);
 
 function newGame() {
   gen++; clearTimeout(timer); clearTimeout(resTimer);
-  G = new MJ.Game({}); ui = { sel: null, riichiMode: false, hint: null, resShown: -1, flashN: G.callSeq, furiN: 0 };
+  msgLock = 0; G = new MJ.Game({}); ui = { sel: null, riichiMode: false, hint: null, resShown: -1, flashN: G.callSeq, furiN: 0 };
   $('res').style.display = 'none'; $('curtain').style.display = 'none';
   pump();
 }
@@ -223,7 +230,7 @@ function meldHTML(m, p, owner) {
   var base = ids.filter(function (x) { return x !== m.called && x !== m.added; });
   if (m.type === 'chi') base = ids.filter(function (x) { return x !== m.called; });
   var order = [], pos = rel === 3 ? 0 : (rel === 2 ? 1 : 2);
-  if (m.type === 'daiminkan' || m.type === 'kakan') { if (rel === 2) pos = 1; }
+  if (m.type === 'daiminkan' && rel === 1) pos = 3;   // four tiles: from the right is the last one
   var out = [], arr = base.slice();
   var called = { id: m.called, rot: true };
   if (m.type === 'kakan') {
@@ -242,12 +249,13 @@ function meldHTML(m, p, owner) {
   }).join('') + '</div>';
 }
 function riverHTML(p) {
-  var P = G.players[p], rows = [], cur = [], n = 0, i;
+  var P = G.players[p], rows = [], cur = [], n = 0, i, turnNext = false;   // the riichi tile was called: turn the next one instead
   var last = (G.lastDiscard && G.lastDiscard.p === p && (G.phase === 'react' || G.phase === 'discard')) ? G.lastDiscard.id : -1;
   for (i = 0; i < P.river.length; i++) {
-    var r = P.river[i]; if (r.taken) continue;
+    var r = P.river[i]; if (r.taken) { turnNext = turnNext || r.riichi; continue; }
     var cls = (r.id === last ? 'last ' : '') + (r.tsumogiri ? 'tg' : '');
-    var html = r.riichi ? '<div class="rot">' + TL(r.id, cls) + '</div>' : TL(r.id, cls);
+    var html = r.riichi || turnNext ? '<div class="rot">' + TL(r.id, cls) + '</div>' : TL(r.id, cls);
+    turnNext = false;
     cur.push(html); n++;
     if (n % 6 === 0) { rows.push(cur); cur = []; }
   }
@@ -359,9 +367,11 @@ function renderPrompt() {
     else setMsg(T('oppT', NAME(G.turn)), '');
   } else if (G.phase === 'react') {
     setMsg(auto ? T('autoNote') : '', '');
+  } else if (G.phase === 'roundEnd') {
+    msgLock = 0; setMsg(auto ? T('autoNote') : '', '');   // the result dialog is open: no stale turn text behind it
   }
   bar.innerHTML = '';
-  bar.appendChild(btn(T('newg'), '', function () { newGame(); }, 'new'));
+  bar.appendChild(btn(T('newg'), '', function () { userNewGame(); }, 'new'));
   bar.appendChild(btn(T('hint'), '', function () { giveHint(); }, 'hint'));
   bar.appendChild(btn(auto ? T('autoOn') : T('auto'), auto ? 'on' : '', function () { toggleAuto(); }, 'auto'));
   bar.appendChild(btn(fast ? T('speedF') : T('speed'), '', function () { fast = !fast; renderPrompt(); }, 'speed'));
@@ -403,7 +413,7 @@ function act(a) {
   if (!G) return;
   var p = 0, e = G.act(p, a);
   if (e) { setMsg('Illegal: ' + e, ''); return; }
-  ui.sel = null; ui.riichiMode = false; ui.hint = null;
+  ui.sel = null; ui.riichiMode = false; ui.hint = null; msgLock = 0;
   pump();
 }
 function actAI(p, a) {
@@ -471,7 +481,7 @@ function pump() {
   }
   root.addEventListener('pointerdown', function (e) {
     var el = e.target.closest ? e.target.closest('#hand0 .t') : null;
-    if (!el || !G) return;
+    if (!el || !G || e.button !== 0) return;
     var id = +el.getAttribute('data-id');
     if (!legalTile(id)) return;
     drag = { id: id, el: el, y: e.clientY, x: e.clientX, was: ui.sel === id, dy: 0, h: el.getBoundingClientRect().height };
@@ -534,13 +544,14 @@ window.giveHint = giveHint;
 /* ------------------------------------------------------------ auto */
 function toggleAuto() {
   auto = !auto;
-  ui.sel = null; ui.riichiMode = false; ui.hint = null;
+  ui.sel = null; ui.riichiMode = false; ui.hint = null; msgLock = 0;
   try { parent.setAutoMark && parent !== window && parent.setAutoMark(auto); } catch (e) {}
-  if (G) { clearTimeout(timer); pump(); if ($('res').style.display === 'block') scheduleResClose(); }
+  if (G) { clearTimeout(timer); clearTimeout(resTimer); pump(); if (auto && $('res').style.display === 'block') scheduleResClose(); }
   return auto;
 }
 window.toggleAuto = toggleAuto;
-window.newGame = newGame;
+function userNewGame() { if (auto) toggleAuto(); newGame(); }      // New Game turns auto-play off (its own next game keeps it on)
+window.newGame = userNewGame;
 
 /* ------------------------------------------------------------ result dialog */
 function handRow(p, r, winTile, tsumo) {
@@ -632,7 +643,7 @@ $('curtain').addEventListener('click', function () { if ($('help').style.display
 document.addEventListener('keydown', function (e) {
   var inShell = false; try { inShell = window.parent !== window && !!window.parent.setAutoMark; } catch (x) {}
   if (inShell) return;      // inside the card shell the shell forwards F2..F4 itself (handling them here too would toggle twice)
-  if (e.key === 'F2') { e.preventDefault(); newGame(); } else if (e.key === 'F3') { e.preventDefault(); toggleAuto(); } else if (e.key === 'F4') { e.preventDefault(); giveHint(); }
+  if (e.key === 'F2') { e.preventDefault(); userNewGame(); } else if (e.key === 'F3') { e.preventDefault(); toggleAuto(); } else if (e.key === 'F4') { e.preventDefault(); giveHint(); }
 });
 
 /* ------------------------------------------------------------ test hook */
@@ -649,6 +660,7 @@ window.__mj = {
 
 document.title = T('title');
 newGame();
+fit();
 })();
 </script>
 </body>

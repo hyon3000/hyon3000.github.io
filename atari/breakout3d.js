@@ -8,7 +8,7 @@
   const canvas = document.getElementById('app'), ctx = canvas.getContext('2d');
   const N = 6, H = 14, TOP = 12, LAYERS = 5;               // five layers of cubes are always kept (see trySpawn)
   const S = { mode: 'start', level: 1, score: 0, started: false, clock: 0, best: 0, items: [], mul: 1, hideT: 0, ghostT: 0, powerT: 0, timeT: 0, timeMul: 1, fakes: [], cleared: 0, pending: 0, rowMsg: '', rowMsgT: 0, nextLayer: null, bricks: [], ball: null, px: N / 2, py: N / 2, speed: 8.5,
-    yaw: -0.5, pitch: 0.52, about: 0, auto: false, autoT: 0, cw: 0, ch: 0, sc: 1, cx: 0, cy: 0, tex: null, bg: null, flash: 0, msg: '', msgT: 0, target: null, paused: false, drag: null };
+    yaw: -0.5, pitch: 0.52, about: 0, auto: false, autoT: 0, cw: 0, ch: 0, sc: 1, cx: 0, cy: 0, tex: null, bg: null, flash: 0, msg: '', msgT: 0, target: null, paused: false, hold: false, drag: null };
   try { S.best = parseInt(localStorage.getItem('breakout3d_best'), 10) || 0; } catch (e) {}
 
   function resize() {
@@ -69,16 +69,16 @@
     }
   }
   function resetBall() { S.ball = { x: S.px, y: S.py, z: 0.4, vx: 0, vy: 0, vz: 0, r: 0.28, stuck: true }; }
-  function newGame() { S.score = 0; S.started = false; S.px = S.py = N / 2; S.mode = 'play'; buildLevel(); }
+  function newGame() { S.auto = false; S.target = null; S.score = 0; S.started = false; S.paused = false; S.msgT = 0; S.rowMsgT = 0; S.flash = 0; S.px = S.py = N / 2; S.mode = 'play'; buildLevel(); }
   function launch() {
-    if (S.mode !== 'play' || !S.ball.stuck) return;
+    if (S.mode !== 'play' || S.hold || !S.ball.stuck) return;
     if (!S.started) { S.started = true; S.score = 0; S.cleared = 0; S.clock = 0; }         // the score starts from 0 when the ball is shot for the first time
     const a = Math.random() * Math.PI * 2, t = 0.18 + Math.random() * 0.12, v = S.ball, d = [Math.cos(a) * t, Math.sin(a) * t, 1], m = Math.hypot(d[0], d[1], d[2]);
     v.stuck = false; v.vx = d[0] / m * S.speed; v.vy = d[1] / m * S.speed; v.vz = d[2] / m * S.speed;
   }
 
   function step(dt) {
-    if (S.mode !== 'play' || S.paused) return;
+    if (S.mode !== 'play' || S.paused || S.hold) return;
     trySpawn(dt);
     if (S.auto) autoPlay(dt);
     if (S.target) { const k = Math.min(1, dt * 30); S.px += (S.target[0] - S.px) * k; S.py += (S.target[1] - S.py) * k; }
@@ -100,7 +100,8 @@
     S.autoT += dt;
     if (S.autoT >= 0.05) { S.autoT = 0; S.target = AtariAI.act3d(S, hs()); }
   }
-  window.toggleAuto = function () { if (S.mode !== 'play') return S.auto; S.auto = !S.auto && !!(window.AtariAI && AtariAI.ready('3d')); if (!S.auto) S.target = null; return S.auto; };
+  window.newGame = newGame;
+  window.toggleAuto = function () { if (S.mode !== 'play' && !S.auto) return false; S.auto = !S.auto && !!(window.AtariAI && AtariAI.ready('3d')); if (!S.auto) S.target = null; return S.auto; };
   function spawnFakes() {                        // the decoys pop out of the real ball: same position, random directions
     for (let k = 0; k < 2; k++) {
       const v = [Math.random() - 0.5, Math.random() - 0.5, (Math.random() < 0.5 ? -1 : 1) * (0.5 + Math.random() * 0.5)], m = Math.hypot(v[0], v[1], v[2]);
@@ -314,6 +315,10 @@
     if (S.items.length) { let low = S.items[0]; for (const it of S.items) if (it.z < low.z) low = it; BO.drawItemInfo(ctx, cw, ch * 0.715, low.type); }         // what the falling item does
     else if (S.mode === 'play' && S.ball.stuck) { const fs = Math.max(9, Math.floor(cw * 0.028)); ctx.font = 'bold ' + fs + 'px monospace'; ctx.fillStyle = '#ff9'; ctx.textAlign = 'center'; ctx.fillText('Space / tap the paddle: launch', cw / 2, ch * 0.715); }
     drawMap();
+    if ((S.paused || S.hold) && S.mode === 'play') {
+      ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(0, ch * 0.45, cw, cw * 0.13);
+      BO.drawLineStringCentered(ctx, cw / 2, ch * 0.45 + cw * 0.028, cw * 0.075, 'PAUSED', '#0ff');
+    }
     if (S.mode === 'over') {
       ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.fillRect(0, ch * 0.2, cw, ch * 0.34);
       BO.drawLineStringCentered(ctx, cw / 2, ch * 0.28, cw * 0.075, 'GAME OVER', '#f55'); BO.drawLineStringCentered(ctx, cw / 2, ch * 0.38, cw * 0.045, 'SCORE ' + S.score, '#fff');
@@ -334,6 +339,7 @@
   // (the right mouse button always rotates the view)
   canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
   canvas.addEventListener('pointerdown', function (e) {
+    if (!e.isPrimary) return;                                             // a second finger does not take over the drag
     const p = pos(e); canvas.setPointerCapture && canvas.setPointerCapture(e.pointerId);
     if (S.mode === 'start') {                                             // START / ABOUT buttons; while the ABOUT pages are open a tap shows the next page
       if (S.about) { S.about = S.about >= window.ATARI_ABOUT_PAGES ? 0 : S.about + 1; return; }
@@ -342,30 +348,38 @@
       return;
     }
     if (S.mode !== 'play') { newGame(); return; }
-    S.auto = false;                                                       // (touching the field takes over from the auto play)
     if (e.pointerType === 'mouse' && e.button === 2) { S.drag = { kind: 'view', x: p.x, y: p.y, yaw: S.yaw, pitch: S.pitch }; return; }
-    const M = mapXform();
-    if (inRect(p, M.R)) { S.drag = { kind: 'map' }; S.target = M.from(p.x, p.y); return; }
-    if (nearPaddle(p)) { const f = toFloor(p); S.drag = { kind: 'paddle', f: f, px: S.px, py: S.py, moved: false, x: p.x, y: p.y }; return; }
+    const M = mapXform();                                                 // (moving the paddle takes over from the auto play, rotating the view does not)
+    if (inRect(p, M.R)) { S.auto = false; S.drag = { kind: 'map' }; S.target = M.from(p.x, p.y); return; }
+    if (nearPaddle(p)) { S.auto = false; const f = toFloor(p); S.drag = { kind: 'paddle', f: f, px: S.px, py: S.py, moved: false, x: p.x, y: p.y }; return; }
     S.drag = { kind: 'view', x: p.x, y: p.y, yaw: S.yaw, pitch: S.pitch };
   });
   canvas.addEventListener('pointermove', function (e) {
-    if (S.mode !== 'play' || !S.drag) return; const p = pos(e), d = S.drag;
+    if (!e.isPrimary || S.mode !== 'play' || !S.drag) return; const p = pos(e), d = S.drag;
     if (d.kind === 'map') S.target = mapXform().from(p.x, p.y);
     else if (d.kind === 'paddle') { if (Math.hypot(p.x - d.x, p.y - d.y) > 6) d.moved = true; if (d.moved) { const f = toFloor(p); S.target = [d.px + f[0] - d.f[0], d.py + f[1] - d.f[1]]; } }
     else if (d.kind === 'view') { S.yaw = d.yaw - (p.x - d.x) / S.cw * 3.2; S.pitch = Math.max(0.12, Math.min(1.3, d.pitch + (p.y - d.y) / S.ch * 2.2)); }
   });
-  window.addEventListener('pointerup', function () { if (S.drag && S.drag.kind === 'paddle' && !S.drag.moved && S.mode === 'play') launch(); if (S.drag && S.drag.kind !== 'view') S.target = null; S.drag = null; });
+  window.addEventListener('pointerup', function (e) { if (!e.isPrimary) return; if (S.drag && S.drag.kind === 'paddle' && !S.drag.moved && S.mode === 'play') launch(); if (S.drag && S.drag.kind !== 'view') S.target = null; S.drag = null; });
+  window.addEventListener('pointercancel', function (e) { if (e.isPrimary) { S.drag = null; S.target = null; } });
+  window.addEventListener('keydown', function (e) { if (e.repeat && /^F[2-5]$/.test(e.key)) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);      // a held F key acts once
   window.addEventListener('keydown', function (e) {
-    if (e.key === 'F3') { e.preventDefault(); window.toggleAuto(); }
+    if (e.ctrlKey || e.altKey || e.metaKey) return;                       // browser shortcuts are not game keys
+    if (e.key === 'F2') { e.preventDefault(); newGame(); } else if (e.key === 'F3') { e.preventDefault(); window.toggleAuto(); }
     else if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); if (S.mode === 'start' && S.about) S.about = S.about >= window.ATARI_ABOUT_PAGES ? 0 : S.about + 1; else if (S.mode !== 'play') newGame(); else launch(); }
     else if (e.key === 'q' || e.key === 'Q') S.yaw += 0.12; else if (e.key === 'e' || e.key === 'E') S.yaw -= 0.12;
-    else if (e.key === 'p' || e.key === 'P') S.paused = !S.paused;
+    else if (e.key === 'p' || e.key === 'P') { if (S.mode === 'play' && !e.repeat) S.paused = !S.paused; }
   });
 
-  let last = 0;
+  // the shell holds the game while How to Play is open (S.paused stays the player's own pause, so closing the dialog never undoes it); on file:// it sends messages instead of calling
+  window.setHold = function (on) { S.hold = !!on; };
+  window.addEventListener('message', function (e) { const m = e.data; if (e.source !== window.parent || !m) return; if (m.atariCmd === 'hold') window.setHold(m.on); else if (m.atariCmd === 'new') newGame(); else if (m.atariCmd === 'auto') window.toggleAuto(); });
+  let last = 0, shownAuto = false;
+  function syncAuto() {                        // the menu check mark of the shell follows S.auto (F3 in the frame, touching the field)
+    if (S.auto !== shownAuto) { shownAuto = S.auto; try { if (parent.markAuto) parent.markAuto(S.auto); } catch (e) { parent.postMessage({ atari: 'auto', on: S.auto }, '*'); } }      // (file://: the frames cannot touch each other)
+  }
   function frame(t) {
-    window.__atariAbout = S.mode === 'start' ? S.about : 0; const dt = Math.min(0.05, (t - last) / 1000 || 0); last = t; if (S.flash > 0) S.flash -= dt; step(dt); draw(); requestAnimationFrame(frame); }
+    window.__atariAbout = S.mode === 'start' ? S.about : 0; const dt = Math.min(0.05, (t - last) / 1000 || 0); last = t; if (S.flash > 0) S.flash -= dt; step(dt); draw(); syncAuto(); requestAnimationFrame(frame); }
   window.__bo = { S: S, step: step, launch: launch, newGame: newGame, proj: projW, toFloor: toFloor, mapXform: mapXform, nearPaddle: nearPaddle };
   resize(); buildLevel();
   Promise.all([BO.loadTexture(1), BO.loadStartBg()]).then(function (r) { S.tex = r[0]; S.bg = r[1]; });

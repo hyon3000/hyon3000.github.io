@@ -1,4 +1,5 @@
 // Web Worker of the star / dodecahedron / octahedron / tetrahedron solver: builds the table of a puzzle on the first request (or loads the offline one) and answers with the whole plan.
+try { importScripts('heli-solve-kern-wasm.js', 'heli-solve-kern.js'); } catch (e) { /* the JS bond test */ }
 importScripts('heli-core.js', 'heli-solve-star-data.js', 'heli-solve-star-core.js');
 self.onmessage = function (e) {
   const m = e.data;

@@ -1,4 +1,5 @@
 // Worker of the cuboid solver: builds the lattice table (heli-solve-cuboid-core.js) once per size and answers {id, dims, state} with the moves, or null when the state is not in the table.
+try { importScripts('heli-solve-kern-wasm.js', 'heli-solve-kern.js'); } catch (e) { /* JS search */ }
 importScripts('heli-solve-cuboid-core.js');
 self.onmessage = function (ev) {
   const m = ev.data;

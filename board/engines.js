@@ -8,17 +8,18 @@
   // ---- chess: fn(fen, level) -> Promise('e2e4') ----
   var LEVELS = [{ skill: 1, ms: 150 }, { skill: 8, ms: 500 }, { skill: 20, ms: 1500 }];
   function chessEngine() {
-    var worker = null, ready = null, waiting = null;
+    var worker = null, ready = null, waiting = null, queue = Promise.resolve();
     function boot() {
       if (ready) return ready;
       ready = new Promise(function (res, rej) {
-        try { worker = new Worker(base + 'engine/stockfish/stockfish.js'); } catch (e) { rej(e); return; }
-        worker.onerror = function (e) { rej(e); };
+        var fail = function (e) { try { if (worker) worker.terminate(); } catch (x) {} worker = null; ready = null; var w = waiting; waiting = null; rej(e); if (w) w.rej(e); };     // (the next request starts a fresh worker)
+        try { worker = new Worker(base + 'engine/stockfish/stockfish.js'); } catch (e) { fail(e); return; }
+        worker.onerror = fail;
         worker.onmessage = function (e) {
           var l = typeof e.data === 'string' ? e.data : '';
           if (l === 'readyok') res();
           var m = /^bestmove (\S+)/.exec(l);
-          if (m && waiting) { var w = waiting; waiting = null; w(m[1]); }
+          if (m && waiting) { var w = waiting; waiting = null; w.res(m[1]); }
         };
         worker.postMessage('uci'); worker.postMessage('isready');
       });
@@ -26,14 +27,18 @@
     }
     return function (fen, level) {
       var lv = LEVELS[Math.max(0, Math.min(2, (level || 2) - 1))];
-      return boot().then(function () {
-        return new Promise(function (res) {
-          waiting = res;
-          worker.postMessage('setoption name Skill Level value ' + lv.skill);
-          worker.postMessage('position fen ' + fen);
-          worker.postMessage('go movetime ' + lv.ms);
+      // one search at a time: there is a single worker and its 'bestmove' does not say which request it answers (hint, then a move, left the older request unanswered)
+      var run = function () {
+        return boot().then(function () {
+          return new Promise(function (res, rej) {
+            waiting = { res: res, rej: rej };
+            worker.postMessage('setoption name Skill Level value ' + lv.skill);
+            worker.postMessage('position fen ' + fen);
+            worker.postMessage('go movetime ' + lv.ms);
+          });
         });
-      });
+      };
+      return (queue = queue.then(run, run));
     };
   }
 
@@ -47,7 +52,13 @@
       if (loading) return loading;
       loading = new Promise(function (res, rej) {
         frame = document.createElement('iframe'); frame.style.cssText = 'position:absolute;width:0;height:0;border:0;visibility:hidden'; frame.src = base + 'engine/gnugo/host.html';
-        frame.onload = function () { var t = setInterval(function () { var M = frame.contentWindow && frame.contentWindow.Module; if (M && M._initializeGoGame) { clearInterval(t); res(M); } }, 50); };
+        frame.onload = function () {
+          var until = Date.now() + 30000, t = setInterval(function () {
+            var M = frame && frame.contentWindow && frame.contentWindow.Module;
+            if (M && M._initializeGoGame) { clearInterval(t); res(M); }
+            else if (!M || Date.now() > until) { clearInterval(t); rej(new Error('gnugo.js did not start')); }          // (gnugo.js missing or dead: do not wait forever)
+          }, 50);
+        };
         frame.onerror = rej; document.body.appendChild(frame);
       });
       return loading;
@@ -69,12 +80,15 @@
     function ask(st) {
       return load().then(function (M) {
         var n = st.size, komi = Math.round(st.komi || 6), ha = st.handicap || 0;
-        if (!(inst && !inst.dirty && inst.size === n && inst.komi === komi && inst.ha === ha && isPrefix(inst.moves, st.moves))) {
+        // GNU Go puts the third handicap stone in another corner than go.html does: a 180 degree turn maps one onto the other
+        function turn(m) { return ha === 3 && !m.pass ? { c: m.c, x: n - 1 - m.x, y: n - 1 - m.y } : m; }
+        var moves = st.moves.map(turn);
+        if (!(inst && !inst.dirty && inst.size === n && inst.komi === komi && inst.ha === ha && isPrefix(inst.moves, moves))) {
           if (inst) M._finalizeGoGame();
           M._initializeGoGame(n, komi, ha, (Math.random() * 1e9) | 0);
           inst = { size: n, komi: komi, ha: ha, moves: [], toMove: ha ? 'w' : 'b', dirty: false };
         }
-        for (var q = inst.moves.length; q < st.moves.length; q++) { var m = st.moves[q]; if (play(M, m)) inst.moves.push(m); else inst.dirty = true; }
+        for (var q = inst.moves.length; q < moves.length; q++) { var m = moves[q]; if (play(M, m)) inst.moves.push(m); else inst.dirty = true; }
         // the engine has to play for st.toPlay; GNU Go's own side to move may differ after passes, in which case it first plays a stone for the other side
         var phantom = inst.toMove !== st.toPlay;
         if (phantom) { M._genNextStep(); inst.toMove = st.toPlay; inst.dirty = true; }
@@ -83,7 +97,7 @@
         var after = snap(M, n), mine = st.toPlay === 'b' ? 2 : 1, res = 'pass';
         for (var z = 0; z < before.length; z++) if (before[z] === 0 && after[z] === mine) { res = { x: z % n, y: (z / n) | 0 }; break; }
         if (!inst.dirty) inst.moves.push(res === 'pass' ? { c: st.toPlay, pass: true } : { c: st.toPlay, x: res.x, y: res.y });
-        return res;
+        return res === 'pass' ? res : turn(res);
       });
     }
     return function (st) { return ask(st).catch(function () { reset(); return ask(st); }); };      // (a module that aborted is replaced and the request repeated once)
@@ -96,16 +110,24 @@
     return new Promise(function (res, rej) { var s = document.createElement('script'); s.src = base + 'engine/katago/katago.js'; s.onload = res; s.onerror = function () { rej(new Error('katago.js')); }; document.head.appendChild(s); });
   }
   function goEngineAll() {
-    var gnu = goEngine(), kataBroken = false;
+    var gnu = goEngine(), kataBroken = false, latest = 0;
     return function (st, level) {
       level = +level || 2;
+      var id = ++latest;                  // go.html only takes the answer to its newest request
       if (level < 2 || kataBroken || typeof Worker === 'undefined') { status(level < 2 ? 'GNU Go' : ''); return gnu(st, level); }
-      return loadKata().then(function () { return window.KataGoGo.move(st, level); }).catch(function (e) {
-        if (e && e.canceled) return new Promise(function () {});          // superseded by a newer request: the page ignores this one anyway
-        if (window.console) console.warn('KataGo failed, using GNU Go:', e && e.message);
-        kataBroken = true; status('KataGo unavailable (' + ((e && e.message) || 'error') + '), using GNU Go');
-        return gnu(st, 1);
-      });
+      function kata(retried) {
+        return loadKata().then(function () { return window.KataGoGo.move(st, level); }).catch(function (e) {
+          // a newer request closes or cancels the one before it (another net): that one is dropped, it says nothing about KataGo
+          if (id !== latest) return new Promise(function () {});
+          var closed = !!e && (e.canceled || e.message === 'worker closed');
+          if (closed && !retried) return kata(true);                        // closed under the current request: once more with a new worker
+          if (window.console) console.warn('KataGo failed, using GNU Go:', e && e.message);
+          if (!closed) kataBroken = true;
+          status('KataGo unavailable (' + ((e && e.message) || 'error') + '), using GNU Go');
+          return gnu(st, 1);
+        });
+      }
+      return kata(false);
     };
   }
 

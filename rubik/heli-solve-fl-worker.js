@@ -1,5 +1,6 @@
 // Web Worker of the facelet-chain solver (heli-solve-fl-core.js).  When the star solver has an offline table for the puzzle it answers { delegate: true } (heli-solve-star.js is the better one then:
 // shorter plans, no chain to build) and builds nothing.
+try { importScripts('heli-solve-kern-wasm.js', 'heli-solve-kern.js'); } catch (e) { /* the JS bond test */ }
 importScripts('heli-core.js', 'heli-solve-star-data.js', 'heli-solve-star-core.js', 'solver-small-core.js', 'heli-solve-fl-core.js');
 self.onmessage = function (e) {
   const m = e.data;

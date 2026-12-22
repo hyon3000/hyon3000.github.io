@@ -391,6 +391,8 @@
   }
   var ctxVec = null;      // cdense(context) of the current decision (added to every plan's encoding)
   function ctxDense(ctx) {
+    var k = root.PolyKernel && root.PolyKernel.run(model, 'ctx', ctx);                   // same result from WASM (ai-kernel.js) when available
+    if (k) return k;
     var cd = model.cd, out = new Float32Array(model.nout), o, i;
     for (o = 0; o < model.nout; o++) { var s = cd.b[o], row = o * cd.nin; for (i = 0; i < cd.nin; i++) if (ctx[i] !== 0) s += cd.w[row + i] * ctx[i]; out[o] = s; }
     return out;
@@ -406,6 +408,12 @@
   }
   // item head: A(s, a) for the NA actions (0 = wait = 0): from the board features of the current state, the memory and the context
   function itemAdv(rootFeat, hc, cv) {
+    var k = root.PolyKernel && root.PolyKernel.run(model, 'item', rootFeat, hc, cv);
+    var h = k || itemHidden(rootFeat, hc, cv);
+    var out = new Float32Array(h.length); for (var o = 0; o < h.length; o++) out[o] = (h[o] - h[0]) * model.vscale;
+    return out;
+  }
+  function itemHidden(rootFeat, hc, cv) {
     var nout = model.nout, h = new Float32Array(nout), i, o;
     h.set(model.b1);
     for (i = 0; i < model.nin; i++) { var v = rootFeat[i]; if (v === 0) continue; var base = i * nout; for (o = 0; o < nout; o++) h[o] += v * model.wt[base + o]; }
@@ -417,13 +425,14 @@
       for (o = 0; o < l.nout; o++) { var s3 = l.b[o], wo = o * l.nin; for (i = 0; i < l.nin; i++) s3 += h[i] * l.w[wo + i]; nh[o] = (li < L.length - 1 && s3 < 0) ? 0 : s3; }
       h = nh;
     }
-    var out = new Float32Array(h.length); for (o = 0; o < h.length; o++) out[o] = (h[o] - h[0]) * model.vscale;
-    return out;
+    return h;
   }
   function sigmoid(x) { return 1 / (1 + Math.exp(-x)); }
   function gruStep(h, x) {
-    var g = model.g, hid = g.hid, nin = g.in, gi = new Float32Array(3 * hid), gh = new Float32Array(3 * hid), out = new Float32Array(hid), j, i;
-    for (j = 0; j < 3 * hid; j++) {
+    var g = model.g, hid = g.hid, nin = g.in, out = new Float32Array(hid), j, i, gi, gh;
+    var k = root.PolyKernel && root.PolyKernel.run(model, 'gru', h, x);
+    if (k) { gi = k.gi; gh = k.gh; }
+    else for (gi = new Float32Array(3 * hid), gh = new Float32Array(3 * hid), j = 0; j < 3 * hid; j++) {
       var s = g.b_ih[j], row = j * nin;
       for (i = 0; i < nin; i++) if (x[i] !== 0) s += g.w_ih[row + i] * (x[i] > 3 ? 3 : (x[i] < -3 ? -3 : x[i]));
       gi[j] = s;
@@ -435,7 +444,10 @@
     }
     return out;
   }
+  function clipValue(v) { return v < -20 ? -20 : (v > model.vmax ? model.vmax : v); }
   function forward(feat, hc) {
+    var k = root.PolyKernel && root.PolyKernel.run(model, 'value', feat.f, feat.ids, hc, ctxVec);
+    if (k !== null && k !== undefined) return clipValue(k * model.vscale);
     var x = feat.f, ids = feat.ids, nout = model.nout, h = new Float32Array(nout), i, o;
     h.set(model.b1);
     for (i = 0; i < model.nin; i++) { var v = x[i]; if (v === 0) continue; var base = i * nout; for (o = 0; o < nout; o++) h[o] += v * model.wt[base + o]; }
@@ -453,8 +465,7 @@
       for (o = 0; o < l.nout; o++) { var s3 = l.b[o], wo = o * l.nin; for (i = 0; i < l.nin; i++) s3 += h[i] * l.w[wo + i]; nh[o] = (li < L.length - 1 && s3 < 0) ? 0 : s3; }
       h = nh;
     }
-    var v2 = h[0] * model.vscale;
-    return v2 < -20 ? -20 : (v2 > model.vmax ? model.vmax : v2);
+    return clipValue(h[0] * model.vscale);
   }
   function rewardOf(c) {
     if (c.dead) return model.rw.death === undefined ? DEATH_R : model.rw.death;
@@ -646,7 +657,7 @@
 
   function tick() {
     root.requestAnimationFrame(tick);
-    if (!ai.on) return;
+    if (!ai.on) { if (ai.loading && S.goverflg) stop(); return; }   // the game ended while the model was loading: the next game starts without auto-solve
     if (!running()) { if (S.goverflg) stop(); return; }
     if (S.pause) return;
     if (!ai.plan) {
@@ -699,7 +710,9 @@
   function start() {
     if (ai.on || ai.loading || !running()) return;
     ai.loading = true; updateHud();
+    var ticket = ai.ticket = (ai.ticket || 0) + 1;
     ensureModel(function (ok) {
+      if (ticket !== ai.ticket) return;                     // switched off (or restarted) while the model was loading
       ai.loading = false;
       if (ok && running()) {
         ai.on = true; ai.holdBan = false; ai.h = null; ai.sa = null; ai.bel = null; ai.plan = null; ai.gen = null; ai.dec = 0; ai.lastAct = A.now();
@@ -708,7 +721,7 @@
       updateHud();
     });
   }
-  function stop() { ai.on = false; ai.loading = false; ai.plan = null; ai.gen = null; ai.bel = null; root.__ev = null; root.__rng = null; updateHud(); }
+  function stop() { ai.ticket = (ai.ticket || 0) + 1; ai.on = false; ai.loading = false; ai.plan = null; ai.gen = null; ai.bel = null; root.__ev = null; root.__rng = null; updateHud(); }
   function toggle() { if (ai.on || ai.loading) stop(); else start(); }
 
   function attach(a) {
@@ -718,7 +731,7 @@
     for (var x = 0; x < 7; x++) for (var y = 0; y < 7; y++) for (var z = 0; z < 7; z++) for (var w = 0; w < NW; w++) { var i = pidx(x, y, z, w); PX[i] = x; PY[i] = y; PZ[i] = z; PW[i] = w; }
     ai.modelUrl = a.modelUrl; ai.modelVar = a.modelVar; ai.battleUrl = a.battleUrl; ai.battleVar = a.battleVar;
     root.requestAnimationFrame(tick);
-    root.addEventListener('keydown', function (e) { if (e.code === 'F3' && !e.repeat) { e.preventDefault(); toggle(); } });
+    root.addEventListener('keydown', function (e) { if (e.code === 'F3' && !e.repeat && !e.ctrlKey && !e.altKey && !e.metaKey) { e.preventDefault(); toggle(); } });
     if (root.PolyAutoSolve) root.PolyAutoSolve.register({ dim: DIM, isRunning: running, isSolving: function () { return ai.on || ai.loading; }, start: start, stop: stop });
   }
 

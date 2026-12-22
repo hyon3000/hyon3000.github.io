@@ -120,7 +120,7 @@ function autoControl(dt) {
   sim.setQueue(p.q);
 }
 window.giveHint = function () {
-  if (G.mode !== 'play' || sim.phase === 'over') return false;
+  if (G.mode !== 'play' || sim.phase === 'over' || G.auto) return false;     // while the computer plays, a hint would stay on screen (hintStep does not run during auto play)
   const p = MC.planSmart(sim, { lastQ: G.lastPlanQ, commit: false });
   G.hint = { dir: p.q, t0: sim.time, until: sim.time + 1.0, armed: false, rotUntil: sim.time + 0.9 };
   if (D === 3 && p.q !== sim.chomper.d && !canSteerDir(p.q)) { const a = p.q >> 1, f = basis().fwd; let k = -1; for (let i = 0; i < 3; i++) if (i !== a && (k < 0 || Math.abs(f[i]) > Math.abs(f[k]))) k = i; aimDepth(k); G.hint.until = sim.time + 1.6; }
@@ -135,11 +135,10 @@ function hintStep() {
 
 // ---------------------------------------------------------------- game flow
 function newGame() {
-  sim.newGame(); G.mode = 'play'; G.hint = null; G.lastPlanQ = -1; G.autoNode = -1; G.final = null; G.cam.tYaw = G.cam.tPitch = null; G.autoRestartAt = 0; G.stats.games++;
-  SND.ready();
+  sim.events.length = 0; sim.newGame(); G.mode = 'play'; G.hint = null; G.lastPlanQ = -1; G.autoNode = -1; G.final = null; G.cam.tYaw = G.cam.tPitch = null; G.autoRestartAt = 0; G.stats.games++;
 }
 function endGame() {
-  G.mode = 'over'; G.final = { score: sim.score, level: sim.level }; if (sim.score > G.best) { G.best = sim.score; saveBest(); } G.hint = null; G.autoRestartAt = sim.time + 2.0;
+  G.mode = 'over'; G.final = { score: sim.score, level: sim.level }; if (sim.score > G.best) G.best = sim.score; saveBest(); G.hint = null; G.autoRestartAt = sim.time + 2.0;
 }
 function tick(dt) {
   if (D === 3) camStep(dt);
@@ -155,7 +154,7 @@ function tick(dt) {
   } else sim.time += dt;
 }
 G.tick = tick;
-window.newGame = function () { newGame(); };
+window.newGame = function () { if (G.auto) { G.auto = false; G.autoNode = -1; reportAuto(); } newGame(); };      // New Game turns auto-play off (its own restart keeps it on)
 window.toggleAuto = function () {
   G.auto = !G.auto; G.autoNode = -1; G.hint = null;
   if (G.auto && G.mode !== 'play') newGame();
@@ -176,7 +175,7 @@ function hitBtn(x, y) { const b = G.btn; return b && x >= b.x && x <= b.x + b.w 
 function pos(e) { const r = canvas.getBoundingClientRect(); return { x: (e.clientX - r.left) * G.w / r.width, y: (e.clientY - r.top) * G.h / r.height }; }
 canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
 canvas.addEventListener('pointerdown', function (e) {
-  audioInit();
+  audioInit(); window.focus();                                  // preventDefault below stops the frame from taking focus, so take it here (arrow keys)
   const p = pos(e); if (e.pointerType === 'touch') G.touchSeen = true;
   try { canvas.setPointerCapture(e.pointerId); } catch (x) {}
   if (G.mode !== 'play') { if (hitBtn(p.x, p.y)) newGame(); e.preventDefault(); return; }
@@ -210,7 +209,8 @@ canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel
 const KMAP = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down', a: 'left', d: 'right', w: 'up', s: 'down', A: 'left', D: 'right', W: 'up', S: 'down' };
 window.addEventListener('keydown', function (e) {
   if (embedded() && /^F[2345]$/.test(e.key)) return;               // the shell forwards F2..F5 itself (handling them here too would toggle twice)
-  if (e.key === 'F2') { e.preventDefault(); newGame(); return; } if (e.key === 'F3') { e.preventDefault(); window.toggleAuto(); return; } if (e.key === 'F4') { e.preventDefault(); window.giveHint(); return; }
+  if (e.repeat && /^F[2345]$/.test(e.key)) { e.preventDefault(); return; }   // a held key must not toggle / restart again and again
+  if (e.key === 'F2') { e.preventDefault(); window.newGame(); return; } if (e.key === 'F3') { e.preventDefault(); window.toggleAuto(); return; } if (e.key === 'F4') { e.preventDefault(); window.giveHint(); return; }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   audioInit();
   if (G.mode !== 'play' && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); newGame(); return; }

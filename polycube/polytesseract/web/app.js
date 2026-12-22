@@ -66,8 +66,10 @@ function clone4d(src) {
 function clear4d(arr, value = 0) {
   for (let x = 0; x < arr.length; x++)
     for (let y = 0; y < arr[x].length; y++)
-      for (let z = 0; z < arr[x][y].length; z++)
-        arr[x][y][z].fill(value);
+      for (let z = 0; z < arr[x][y].length; z++) {
+        const row = arr[x][y][z];                       // (a plain loop: much faster than fill() for short rows)
+        for (let w = 0; w < row.length; w++) row[w] = value;
+      }
 }
 
 const touchs = Array.from({ length: 40 }, () => ({
@@ -306,6 +308,7 @@ function clearPointer(pointerId, clientX, clientY) {
 }
 
 canvas.addEventListener("pointerup", (event) => {
+  if (state.touchIds.get(event.pointerId) === 0 && touchs[0].flag === 1) handleTouches();   // a tap released before the next frame still counts
   clearPointer(event.pointerId, event.clientX, event.clientY);
 });
 canvas.addEventListener("pointercancel", (event) => clearPointer(event.pointerId, event.clientX, event.clientY));
@@ -377,7 +380,9 @@ function _isMoveKey(code) {
 
 window.addEventListener("keydown", (event) => {
   const code = event.code;
-  if (_isRotKey(code)) {
+  if (event.ctrlKey || event.altKey || event.metaKey) return;   // browser shortcuts are not moves
+  if (event.repeat && (code === "Enter" || code === "ShiftLeft" || code === "ShiftRight" || code === "Slash")) return;   // one drop / hold / toggle per press
+  if (_isRotKey(code) || code === "Enter") {   // rotation and hard drop: once per press (also when auto-repeat sends keyup+keydown pairs)
     if (_rotTicket['_t' + code]) { clearTimeout(_rotTicket['_t' + code]); _rotTicket['_t' + code] = 0; }
     if (_rotTicket[code] !== false) {
       _rotTicket[code] = false;
@@ -418,10 +423,17 @@ window.addEventListener("keyup", (event) => {
       delete _keyRepeatTimers[code];
     }
   }
-  if (_isRotKey(code)) _rotTicket['_t' + code] = setTimeout(() => { _rotTicket[code] = true; }, 15);
+  if (_isRotKey(code) || code === "Enter") _rotTicket['_t' + code] = setTimeout(() => { _rotTicket[code] = true; }, 15);
   if (code === "Space") {
     state.vkspace2 = false;
   }
+});
+
+// the keyup never arrives once the window has lost the focus: release the held keys
+window.addEventListener("blur", () => {
+  for (const code in _keyRepeatTimers) { clearTimeout(_keyRepeatTimers[code]); clearInterval(_keyRepeatTimers[code]); delete _keyRepeatTimers[code]; }
+  for (const code in _rotTicket) if (!code.startsWith('_t')) _rotTicket[code] = true;
+  state.vkspace2 = false;
 });
 
 async function loadTexture(path) {
@@ -773,14 +785,10 @@ function setnextblock() {
   applySpecialAging();
 
   const baseIndex = chooseBaseBlockIndex();
-  for (let x = 0; x < 7; x += 1) {
-    for (let y = 0; y < 7; y += 1) {
-      for (let z = 0; z < 7; z += 1) {
-        for (let w = 0; w < 7; w += 1) {
-          state.nextblock[x][y][z][w] = assignCellFromProbability(baseIndex, x, y, z, w);
-        }
-      }
-    }
+  const raw = state.rawblock[baseIndex];
+  for (let x = 0; x < 7; x++) for (let y = 0; y < 7; y++) for (let z = 0; z < 7; z++) {
+    const src = raw[x][y][z], dst = state.nextblock[x][y][z];
+    for (let w = 0; w < 7; w++) dst[w] = src[w] === 0 ? 0 : assignCellFromProbability(baseIndex, x, y, z, w);   // (an empty cell draws no random number)
   }
 
   // simplify2: special block assignment
@@ -819,148 +827,60 @@ function setnextblock() {
   state.blockpos[3] = 0;
 
   [state.nextblock, state.nowblock] = [state.nowblock, state.nextblock];
+  // (rotate without redrawing the previews: rotate2() below makes them for the final orientation)
   const i = randInt(4);
   const j = randInt(4);
   const k = randInt(4);
-  for (let a = 0; a < i; a += 1) rotate(0, 1);
-  for (let a = 0; a < j; a += 1) rotate(1, 1);
-  for (let a = 0; a < k; a += 1) rotate(2, 1);
+  for (let a = 0; a < i; a += 1) rotate(0, 1, true);
+  for (let a = 0; a < j; a += 1) rotate(1, 1, true);
+  for (let a = 0; a < k; a += 1) rotate(2, 1, true);
   [state.nextblock, state.nowblock] = [state.nowblock, state.nextblock];
 
   rotate2();
   return move(0, 0);
 }
 
+// The rotation previews: rbt[plane][dir] = nowblock turned once that way. b[2] (the work box) is left holding the last one.
+const PREVIEW_TURNS = [
+  [0, 0, (x, y, z, w) => [y, 6 - x, z, w]],
+  [0, 1, (x, y, z, w) => [6 - y, x, z, w]],
+  [1, 0, (x, y, z, w) => [x, z, 6 - y, w]],
+  [1, 1, (x, y, z, w) => [x, 6 - z, y, w]],
+  [2, 0, (x, y, z, w) => [z, y, 6 - x, w]],
+  [2, 1, (x, y, z, w) => [6 - z, y, x, w]],
+  [3, 0, (x, y, z, w) => [w, y, z, 6 - x]],
+  [3, 1, (x, y, z, w) => [6 - w, y, z, x]],
+  [4, 0, (x, y, z, w) => [x, w, z, 6 - y]],
+  [4, 1, (x, y, z, w) => [x, 6 - w, z, y]],
+  [5, 0, (x, y, z, w) => [x, y, w, 6 - z]],
+  [5, 1, (x, y, z, w) => [x, y, 6 - w, z]],
+];
 function rotate2() {
-  const dst = state.b[2];
-  // Helper to copy dst->rbt
-  function copyToRbt(plane, dir) {
-    for (let x = 0; x < 7; x++)
-      for (let y = 0; y < 7; y++)
-        for (let z = 0; z < 7; z++)
-          for (let w = 0; w < 7; w++)
-            state.rbt[plane][dir][x][y][z][w] = dst[x][y][z][w];
+  const cells = pieceCells(state.nowblock), dst = state.b[2];
+  for (let t = 0; t < PREVIEW_TURNS.length; t++) {
+    const [plane, dir, turn] = PREVIEW_TURNS[t];
+    const out = state.rbt[plane][dir], last = t === PREVIEW_TURNS.length - 1;
+    clear4d(out, 0);
+    if (last) clear4d(dst, 0);
+    for (let i = 0; i < cells.length; i += 4) {
+      const x = cells[i], y = cells[i + 1], z = cells[i + 2], w = cells[i + 3];
+      const value = state.nowblock[x][y][z][w], p = turn(x, y, z, w);
+      out[p[0]][p[1]][p[2]][p[3]] = value;
+      if (last) dst[p[0]][p[1]][p[2]][p[3]] = value;
+    }
   }
-
-  // rbt[0][0]: XY rotation CW (x,y)->(y,6-x)
-  clear4d(dst, 0);
-  for (let x = 0; x < 7; x++)
-    for (let y = 0; y < 7; y++)
-      for (let z = 0; z < 7; z++)
-        for (let w = 0; w < 7; w++)
-          dst[y][6 - x][z][w] = state.nowblock[x][y][z][w];
-  copyToRbt(0, 0);
-
-  // rbt[0][1]: XY rotation CCW (x,y)->(6-y,x)
-  clear4d(dst, 0);
-  for (let x = 0; x < 7; x++)
-    for (let y = 0; y < 7; y++)
-      for (let z = 0; z < 7; z++)
-        for (let w = 0; w < 7; w++)
-          dst[6 - y][x][z][w] = state.nowblock[x][y][z][w];
-  copyToRbt(0, 1);
-
-  // rbt[1][0]: YZ rotation (x,y,z)->(x,z,6-y)
-  clear4d(dst, 0);
-  for (let x = 0; x < 7; x++)
-    for (let y = 0; y < 7; y++)
-      for (let z = 0; z < 7; z++)
-        for (let w = 0; w < 7; w++)
-          dst[x][z][6 - y][w] = state.nowblock[x][y][z][w];
-  copyToRbt(1, 0);
-
-  // rbt[1][1]: YZ rotation reverse (x,y,z)->(x,6-z,y)
-  clear4d(dst, 0);
-  for (let x = 0; x < 7; x++)
-    for (let y = 0; y < 7; y++)
-      for (let z = 0; z < 7; z++)
-        for (let w = 0; w < 7; w++)
-          dst[x][6 - z][y][w] = state.nowblock[x][y][z][w];
-  copyToRbt(1, 1);
-
-  // rbt[2][0]: XZ rotation (x,y,z)->(z,y,6-x)
-  clear4d(dst, 0);
-  for (let x = 0; x < 7; x++)
-    for (let y = 0; y < 7; y++)
-      for (let z = 0; z < 7; z++)
-        for (let w = 0; w < 7; w++)
-          dst[z][y][6 - x][w] = state.nowblock[x][y][z][w];
-  copyToRbt(2, 0);
-
-  // rbt[2][1]: XZ rotation reverse (x,y,z)->(6-z,y,x)
-  clear4d(dst, 0);
-  for (let x = 0; x < 7; x++)
-    for (let y = 0; y < 7; y++)
-      for (let z = 0; z < 7; z++)
-        for (let w = 0; w < 7; w++)
-          dst[6 - z][y][x][w] = state.nowblock[x][y][z][w];
-  copyToRbt(2, 1);
-
-  // rbt[3][0]: XW rotation (x,w)->(w,6-x)
-  clear4d(dst, 0);
-  for (let x = 0; x < 7; x++)
-    for (let y = 0; y < 7; y++)
-      for (let z = 0; z < 7; z++)
-        for (let w = 0; w < 7; w++)
-          dst[w][y][z][6 - x] = state.nowblock[x][y][z][w];
-  copyToRbt(3, 0);
-
-  // rbt[3][1]: XW rotation reverse (x,w)->(6-w,x)
-  clear4d(dst, 0);
-  for (let x = 0; x < 7; x++)
-    for (let y = 0; y < 7; y++)
-      for (let z = 0; z < 7; z++)
-        for (let w = 0; w < 7; w++)
-          dst[6 - w][y][z][x] = state.nowblock[x][y][z][w];
-  copyToRbt(3, 1);
-
-  // rbt[4][0]: YW rotation (y,w)->(w,6-y)
-  clear4d(dst, 0);
-  for (let x = 0; x < 7; x++)
-    for (let y = 0; y < 7; y++)
-      for (let z = 0; z < 7; z++)
-        for (let w = 0; w < 7; w++)
-          dst[x][w][z][6 - y] = state.nowblock[x][y][z][w];
-  copyToRbt(4, 0);
-
-  // rbt[4][1]: YW rotation reverse (y,w)->(6-w,y)
-  clear4d(dst, 0);
-  for (let x = 0; x < 7; x++)
-    for (let y = 0; y < 7; y++)
-      for (let z = 0; z < 7; z++)
-        for (let w = 0; w < 7; w++)
-          dst[x][6 - w][z][y] = state.nowblock[x][y][z][w];
-  copyToRbt(4, 1);
-
-  // rbt[5][0]: ZW rotation (z,w)->(w,6-z)
-  clear4d(dst, 0);
-  for (let x = 0; x < 7; x++)
-    for (let y = 0; y < 7; y++)
-      for (let z = 0; z < 7; z++)
-        for (let w = 0; w < 7; w++)
-          dst[x][y][w][6 - z] = state.nowblock[x][y][z][w];
-  copyToRbt(5, 0);
-
-  // rbt[5][1]: ZW rotation reverse (z,w)->(6-w,z)
-  clear4d(dst, 0);
-  for (let x = 0; x < 7; x++)
-    for (let y = 0; y < 7; y++)
-      for (let z = 0; z < 7; z++)
-        for (let w = 0; w < 7; w++)
-          dst[x][y][6 - w][z] = state.nowblock[x][y][z][w];
-  copyToRbt(5, 1);
 }
 
-function _com4d(blk) {
-  let sx = 0, sy = 0, sz = 0, sw = 0, n = 0;
-  for (let x = 0; x < 7; x++) for (let y = 0; y < 7; y++) for (let z = 0; z < 7; z++) for (let w = 0; w < 7; w++)
-    if (blk[x][y][z][w]) { sx += x; sy += y; sz += z; sw += w; n++; }
+function _com4d(blk, cells = pieceCells(blk)) {
+  const n = cells.length / 4;
+  let sx = 0, sy = 0, sz = 0, sw = 0;
+  for (let i = 0; i < cells.length; i += 4) { sx += cells[i]; sy += cells[i + 1]; sz += cells[i + 2]; sw += cells[i + 3]; }
   return n ? [Math.round(sx / n), Math.round(sy / n), Math.round(sz / n), Math.round(sw / n)] : [3, 3, 3, 3];
 }
 
-function _checkRotated4d(temp, dx, dy, dz, dw) {
-  for (let x = 0; x < 7; x++) for (let y = 0; y < 7; y++) for (let z = 0; z < 7; z++) for (let w = 0; w < 7; w++) {
-    if (!temp[x][y][z][w]) continue;
+function _checkRotated4d(temp, dx, dy, dz, dw, cells = pieceCells(temp)) {
+  for (let i = 0; i < cells.length; i += 4) {
+    const x = cells[i], y = cells[i + 1], z = cells[i + 2], w = cells[i + 3];
     const bx = x + state.blockpos[0] + dx;
     const by = y + state.blockpos[1] + dy;
     const bz = z + state.blockpos[2] + dz;
@@ -973,88 +893,81 @@ function _checkRotated4d(temp, dx, dy, dz, dw) {
 }
 
 function _applyRotated4d(temp) {
-  for (let x = 0; x < 7; x++) for (let y = 0; y < 7; y++) for (let z = 0; z < 7; z++) for (let w = 0; w < 7; w++) {
-    state.nowblock[x][y][z][w] = temp[x][y][z][w];
-    if (state.nowblock[x][y][z][w] !== 0 &&
-        state.blk[x + state.blockpos[0]][y + state.blockpos[1]][z + state.blockpos[2]][w + state.blockpos[3]] === 31) {
-      state.nowblock[x][y][z][w] = 0;
-      state.blk[x + state.blockpos[0]][y + state.blockpos[1]][z + state.blockpos[2]][w + state.blockpos[3]] = 0;
+  for (let x = 0; x < 7; x++) for (let y = 0; y < 7; y++) for (let z = 0; z < 7; z++) {
+    const src = temp[x][y][z], dst = state.nowblock[x][y][z];
+    for (let w = 0; w < 7; w++) {
+      dst[w] = src[w];
+      if (dst[w] !== 0 && state.blk[x + state.blockpos[0]][y + state.blockpos[1]][z + state.blockpos[2]][w + state.blockpos[3]] === 31) {
+        dst[w] = 0;
+        state.blk[x + state.blockpos[0]][y + state.blockpos[1]][z + state.blockpos[2]][w + state.blockpos[3]] = 0;
+      }
     }
   }
 }
 
-function rotate(pos, deg) {
+// noPreview: the caller redraws the previews itself afterwards (rotate2)
+function rotate(pos, deg, noPreview) {
   if (state.spinlock !== 0) return 0;
   if ((deg & 3) === 0) return 0;
 
-  const [cx, cy, cz, cw] = _com4d(state.nowblock);
+  const cells = pieceCells(state.nowblock);
+  const [cx, cy, cz, cw] = _com4d(state.nowblock, cells);
 
   const temp = state.b[2];
   clear4d(temp, 0);
-  for (let x = 0; x < 7; x += 1) {
-    for (let y = 0; y < 7; y += 1) {
-      for (let z = 0; z < 7; z += 1) {
-        for (let w = 0; w < 7; w += 1) {
-        const value = state.nowblock[x][y][z][w];
-        if (!value) continue;
-        if (pos === 0) {
-          if ((deg & 3) === 1) temp[6 - y][x][z][w] = value;
-          else if ((deg & 3) === 2) temp[6 - y][6 - x][z][w] = value;
-          else temp[y][6 - x][z][w] = value;
-        } else if (pos === 1) {
-          if ((deg & 3) === 1) temp[x][6 - z][y][w] = value;
-          else if ((deg & 3) === 2) temp[x][6 - z][6 - y][w] = value;
-          else temp[x][z][6 - y][w] = value;
-        } else if (pos === 2) {
-          if ((deg & 3) === 1) temp[6 - z][y][x][w] = value;
-          else if ((deg & 3) === 2) temp[6 - z][y][6 - x][w] = value;
-          else temp[z][y][6 - x][w] = value;
-        } else if (pos === 3) {
-          if ((deg & 3) === 1) temp[6 - w][y][z][x] = value;
-          else if ((deg & 3) === 2) temp[6 - w][y][z][6 - x] = value;
-          else temp[w][y][z][6 - x] = value;
-        } else if (pos === 4) {
-          if ((deg & 3) === 1) temp[x][6 - w][z][y] = value;
-          else if ((deg & 3) === 2) temp[x][6 - w][z][6 - y] = value;
-          else temp[x][w][z][6 - y] = value;
-        } else {
-          if ((deg & 3) === 1) temp[x][y][6 - w][z] = value;
-          else if ((deg & 3) === 2) temp[x][y][6 - w][6 - z] = value;
-          else temp[x][y][w][6 - z] = value;
-        }
-        }
-      }
+  for (let i = 0; i < cells.length; i += 4) {
+    const x = cells[i], y = cells[i + 1], z = cells[i + 2], w = cells[i + 3];
+    const value = state.nowblock[x][y][z][w];
+    if (pos === 0) {
+      if ((deg & 3) === 1) temp[6 - y][x][z][w] = value;
+      else if ((deg & 3) === 2) temp[6 - y][6 - x][z][w] = value;
+      else temp[y][6 - x][z][w] = value;
+    } else if (pos === 1) {
+      if ((deg & 3) === 1) temp[x][6 - z][y][w] = value;
+      else if ((deg & 3) === 2) temp[x][6 - z][6 - y][w] = value;
+      else temp[x][z][6 - y][w] = value;
+    } else if (pos === 2) {
+      if ((deg & 3) === 1) temp[6 - z][y][x][w] = value;
+      else if ((deg & 3) === 2) temp[6 - z][y][6 - x][w] = value;
+      else temp[z][y][6 - x][w] = value;
+    } else if (pos === 3) {
+      if ((deg & 3) === 1) temp[6 - w][y][z][x] = value;
+      else if ((deg & 3) === 2) temp[6 - w][y][z][6 - x] = value;
+      else temp[w][y][z][6 - x] = value;
+    } else if (pos === 4) {
+      if ((deg & 3) === 1) temp[x][6 - w][z][y] = value;
+      else if ((deg & 3) === 2) temp[x][6 - w][z][6 - y] = value;
+      else temp[x][w][z][6 - y] = value;
+    } else {
+      if ((deg & 3) === 1) temp[x][y][6 - w][z] = value;
+      else if ((deg & 3) === 2) temp[x][y][6 - w][6 - z] = value;
+      else temp[x][y][w][6 - z] = value;
     }
   }
 
   // Compensate center of mass drift
-  const [nx, ny, nz, nw] = _com4d(temp);
+  const turned = pieceCells(temp);
+  const [nx, ny, nz, nw] = _com4d(temp, turned);
   const comDx = cx - nx, comDy = cy - ny, comDz = cz - nz, comDw = cw - nw;
   if (comDx !== 0 || comDy !== 0 || comDz !== 0 || comDw !== 0) {
     let canShift = true;
-    for (let x = 0; x < 7 && canShift; x++) for (let y = 0; y < 7 && canShift; y++)
-      for (let z = 0; z < 7 && canShift; z++) for (let w = 0; w < 7; w++) {
-      if (!temp[x][y][z][w]) continue;
-      const tx = x + comDx, ty = y + comDy, tz = z + comDz, tw = w + comDw;
-      if (tx < 0 || tx >= 7 || ty < 0 || ty >= 7 || tz < 0 || tz >= 7 || tw < 0 || tw >= 7) { canShift = false; break; }
+    const values = [];
+    for (let i = 0; i < turned.length; i += 4) {
+      values.push(temp[turned[i]][turned[i + 1]][turned[i + 2]][turned[i + 3]]);
+      const tx = turned[i] + comDx, ty = turned[i + 1] + comDy, tz = turned[i + 2] + comDz, tw = turned[i + 3] + comDw;
+      if (tx < 0 || tx >= 7 || ty < 0 || ty >= 7 || tz < 0 || tz >= 7 || tw < 0 || tw >= 7) canShift = false;
     }
     if (canShift) {
-      if (!rotate._temp2) rotate._temp2 = Array.from({ length: 7 }, () => Array.from({ length: 7 }, () => Array.from({ length: 7 }, () => new Array(7).fill(0))));
-      const temp2 = rotate._temp2;
-      clear4d(temp2, 0);
-      for (let x = 0; x < 7; x++) for (let y = 0; y < 7; y++) for (let z = 0; z < 7; z++) for (let w = 0; w < 7; w++) {
-        if (temp[x][y][z][w]) temp2[x + comDx][y + comDy][z + comDz][w + comDw] = temp[x][y][z][w];
-      }
       clear4d(temp, 0);
-      for (let x = 0; x < 7; x++) for (let y = 0; y < 7; y++) for (let z = 0; z < 7; z++) for (let w = 0; w < 7; w++)
-        temp[x][y][z][w] = temp2[x][y][z][w];
+      for (let i = 0, n = 0; i < turned.length; i += 4, n++) temp[turned[i] + comDx][turned[i + 1] + comDy][turned[i + 2] + comDz][turned[i + 3] + comDw] = values[n];
     }
   }
 
   // Try basic rotation
-  if (_checkRotated4d(temp, 0, 0, 0, 0)) {
+  const target = comDx !== 0 || comDy !== 0 || comDz !== 0 || comDw !== 0 ? pieceCells(temp) : turned;   // (shifted: list it again)
+  if (_checkRotated4d(temp, 0, 0, 0, 0, target)) {
     _applyRotated4d(temp);
-    rotate2();
+    if (!noPreview) rotate2();
     return 0;
   }
 
@@ -1068,13 +981,13 @@ function rotate(pos, deg) {
     [2,0,0,0],[-2,0,0,0],[0,2,0,0],[0,-2,0,0],[0,0,-2,0],[0,0,0,2],[0,0,0,-2],
   ];
   for (const [kx, ky, kz, kw] of kicks) {
-    if (_checkRotated4d(temp, kx, ky, kz, kw)) {
+    if (_checkRotated4d(temp, kx, ky, kz, kw, target)) {
       state.blockpos[0] += kx;
       state.blockpos[1] += ky;
       state.blockpos[2] += kz;
       state.blockpos[3] += kw;
       _applyRotated4d(temp);
-      rotate2();
+      if (!noPreview) rotate2();
       return 0;
     }
   }
@@ -1119,13 +1032,25 @@ function resolveColumn(col) {
   return result;
 }
 
+// The occupied cells of a piece box as [x, y, z, w, x, y, z, w, ...] in x, y, z, w order. The loops over a piece walk this list instead of all 2401
+// cells of the box (the computer player hard-drops hundreds of candidate pieces per decision).
+function pieceCells(blk) {
+  const cells = [];
+  for (let x = 0; x < 7; x++) for (let y = 0; y < 7; y++) for (let z = 0; z < 7; z++) {
+    const row = blk[x][y][z];
+    for (let w = 0; w < 7; w++) if (row[w] !== 0) cells.push(x, y, z, w);
+  }
+  return cells;
+}
+
 function move(pos, deg) {
+  let cells = pieceCells(state.nowblock);
   // Pre-check: if ANY cell hard-stops, reject move without cancellation
   if (state.nowhb === 0) {
     const _tp = [state.blockpos[0], state.blockpos[1], state.blockpos[2], state.blockpos[3]];
     _tp[pos] += deg;
-    for (let x = 0; x < 7; x += 1) for (let y = 0; y < 7; y += 1) for (let z = 0; z < 7; z += 1) for (let w = 0; w < 7; w += 1) {
-      if (state.nowblock[x][y][z][w] === 0) continue;
+    for (let i = 0; i < cells.length; i += 4) {
+      const x = cells[i], y = cells[i + 1], z = cells[i + 2], w = cells[i + 3];
       const bx = x + _tp[0], by = y + _tp[1], bz = z + _tp[2], bw = w + _tp[3];
       if (bx < 0 || bx > 6 || by < 0 || by > 6 || bw < 0 || bw > 6 || bz < 0 || bz > 25) return 1;
       const cell = state.blk[bx][by][bz][bw];
@@ -1137,8 +1062,8 @@ function move(pos, deg) {
   else if (state.nowhb === 1) {
     const _tp = [state.blockpos[0], state.blockpos[1], state.blockpos[2], state.blockpos[3]];
     _tp[pos] += deg;
-    for (let x = 0; x < 7; x++) for (let y = 0; y < 7; y++) for (let z = 0; z < 7; z++) for (let w = 0; w < 7; w++) {
-      if (state.nowblock[x][y][z][w] === 0) continue;
+    for (let i = 0; i < cells.length; i += 4) {
+      const x = cells[i], y = cells[i + 1], z = cells[i + 2], w = cells[i + 3];
       const bx = x + _tp[0], by = y + _tp[1], bz = z + _tp[2], bw = w + _tp[3];
       if (bx < 0 || bx > 6 || by < 0 || by > 6 || bw < 0 || bw > 6 || bz < 0 || bz > 25) return 1;
     }
@@ -1152,75 +1077,69 @@ function move(pos, deg) {
     state.blockpostmp[3] = state.blockpos[3];
     state.blockpostmp[pos] += deg;
 
-    outer:
-    for (let x = 0; x < 7; x += 1) {
-      for (let y = 0; y < 7; y += 1) {
-        for (let z = 0; z < 7; z += 1) {
-          for (let w = 0; w < 7; w += 1) {
-          if (state.nowblock[x][y][z][w] === 0) continue;
-          const bx = x + state.blockpostmp[0];
-          const by = y + state.blockpostmp[1];
-          const bz = z + state.blockpostmp[2];
-          const bw = w + state.blockpostmp[3];
-          if (bx < 0 || bx > 6 || by < 0 || by > 6 || bw < 0 || bw > 6) return 1;
-          if (bz < 0) {
-            return 1;
-          }
-          if (bz > 25) return 1;
+    for (let i = 0; i < cells.length; i += 4) {
+      const x = cells[i], y = cells[i + 1], z = cells[i + 2], w = cells[i + 3];
+      const bx = x + state.blockpostmp[0];
+      const by = y + state.blockpostmp[1];
+      const bz = z + state.blockpostmp[2];
+      const bw = w + state.blockpostmp[3];
+      if (bx < 0 || bx > 6 || by < 0 || by > 6 || bw < 0 || bw > 6) return 1;
+      if (bz < 0) {
+        return 1;
+      }
+      if (bz > 25) return 1;
 
-          const cell = state.blk[bx][by][bz][bw];
-          if (state.nowhb === 0) {
-            if (cell === 31 && state.nowblock[x][y][z][w] !== 31) {
-              state.blk[bx][by][bz][bw] = 0;
-              state.nowblock[x][y][z][w] = 0;
-              let hasAny = false;
-              for (let x2 = 0; x2 < 7 && !hasAny; x2 += 1) {
-                for (let y2 = 0; y2 < 7 && !hasAny; y2 += 1) {
-                  for (let z2 = 0; z2 < 7 && !hasAny; z2 += 1) {
-                    for (let w2 = 0; w2 < 7; w2 += 1) {
-                    if (state.nowblock[x2][y2][z2][w2] !== 0) {
-                      hasAny = true;
-                      break;
-                    }
-                    }
-                  }
+      const cell = state.blk[bx][by][bz][bw];
+      if (state.nowhb === 0) {
+        if (cell === 31 && state.nowblock[x][y][z][w] !== 31) {
+          state.blk[bx][by][bz][bw] = 0;
+          state.nowblock[x][y][z][w] = 0;
+          let hasAny = false;
+          for (let x2 = 0; x2 < 7 && !hasAny; x2 += 1) {
+            for (let y2 = 0; y2 < 7 && !hasAny; y2 += 1) {
+              for (let z2 = 0; z2 < 7 && !hasAny; z2 += 1) {
+                for (let w2 = 0; w2 < 7; w2 += 1) {
+                if (state.nowblock[x2][y2][z2][w2] !== 0) {
+                  hasAny = true;
+                  break;
+                }
                 }
               }
-              if (!hasAny) setnextblock();
-              state.score += 40;
-              restart = true;
-              break outer;
             }
-            if (state.nowblock[x][y][z][w] === 31 && cell !== 0 && cell !== 31) {
-              state.blk[bx][by][bz][bw] = 0;
-              state.nowblock[x][y][z][w] = 0;
-              let hasAny2 = false;
-              for (let x2 = 0; x2 < 7 && !hasAny2; x2 += 1) for (let y2 = 0; y2 < 7 && !hasAny2; y2 += 1) for (let z2 = 0; z2 < 7 && !hasAny2; z2 += 1) for (let w2 = 0; w2 < 7; w2 += 1) { if (state.nowblock[x2][y2][z2][w2] !== 0) { hasAny2 = true; break; } }
-              if (!hasAny2) setnextblock();
-              state.score += 40;
-              restart = true;
-              break outer;
-            }
-            if (cell) return 1;
-          } else if (state.nowhb === 1) {
-            if (cell === 31 || cell === 30) {
-              state.blk[bx][by][bz][bw] = 0;
-              state.nowblock[x][y][z][w] = 0;
-              let hasAny3 = false;
-              for (let x2 = 0; x2 < 7 && !hasAny3; x2 += 1) for (let y2 = 0; y2 < 7 && !hasAny3; y2 += 1) for (let z2 = 0; z2 < 7 && !hasAny3; z2 += 1) for (let w2 = 0; w2 < 7; w2 += 1) { if (state.nowblock[x2][y2][z2][w2] !== 0) { hasAny3 = true; break; } }
-              if (!hasAny3) setnextblock();
-              state.score += 40;
-              restart = true;
-              break outer;
-            }
-            state.blk[bx][by][bz][bw] = 0;
           }
-          }
+          if (!hasAny) setnextblock();
+          state.score += 40;
+          restart = true;
+          break;
         }
+        if (state.nowblock[x][y][z][w] === 31 && cell !== 0 && cell !== 31) {
+          state.blk[bx][by][bz][bw] = 0;
+          state.nowblock[x][y][z][w] = 0;
+          let hasAny2 = false;
+          for (let x2 = 0; x2 < 7 && !hasAny2; x2 += 1) for (let y2 = 0; y2 < 7 && !hasAny2; y2 += 1) for (let z2 = 0; z2 < 7 && !hasAny2; z2 += 1) for (let w2 = 0; w2 < 7; w2 += 1) { if (state.nowblock[x2][y2][z2][w2] !== 0) { hasAny2 = true; break; } }
+          if (!hasAny2) setnextblock();
+          state.score += 40;
+          restart = true;
+          break;
+        }
+        if (cell) return 1;
+      } else if (state.nowhb === 1) {
+        if (cell === 31 || cell === 30) {
+          state.blk[bx][by][bz][bw] = 0;
+          state.nowblock[x][y][z][w] = 0;
+          let hasAny3 = false;
+          for (let x2 = 0; x2 < 7 && !hasAny3; x2 += 1) for (let y2 = 0; y2 < 7 && !hasAny3; y2 += 1) for (let z2 = 0; z2 < 7 && !hasAny3; z2 += 1) for (let w2 = 0; w2 < 7; w2 += 1) { if (state.nowblock[x2][y2][z2][w2] !== 0) { hasAny3 = true; break; } }
+          if (!hasAny3) setnextblock();
+          state.score += 40;
+          restart = true;
+          break;
+        }
+        state.blk[bx][by][bz][bw] = 0;
       }
-    }
+          }
 
     if (restart) {
+      cells = pieceCells(state.nowblock);   // cells were destroyed (or the next piece came)
       continue;
     }
 
@@ -1460,11 +1379,18 @@ function applyItemCell(code, x, y, z, w, cells) {
   return '';
 }
 
+// the cells of every line / plane removeline() checks (at any height), built once
+const LINES_Y = Array.from({ length: 7 }, (_, w) => Array.from({ length: 7 }, (_, x) => Array.from({ length: 7 }, (_, y) => [x, y, w])));   // [w][x]
+const LINES_X = Array.from({ length: 7 }, (_, w) => Array.from({ length: 7 }, (_, y) => Array.from({ length: 7 }, (_, x) => [x, y, w])));   // [w][y]
+const PLANES_XW = Array.from({ length: 7 }, (_, y) => { const c = []; for (let x = 0; x < 7; x++) for (let w = 0; w < 7; w++) c.push([x, y, w]); return c; });   // [y]
+const PLANES_YW = Array.from({ length: 7 }, (_, x) => { const c = []; for (let y = 0; y < 7; y++) for (let w = 0; w < 7; w++) c.push([x, y, w]); return c; });   // [x]
+
 function processLine(cells, z, coords4d) {
   let tline2 = 0;
-  for (const [x, y, w] of coords4d) {
-    if (state.blk[x][y][z][w] === 0) return 0;
-    if (state.blk[x][y][z][w] < 256) tline2 += 1;
+  for (let i = 0; i < coords4d.length; i++) {
+    const c = coords4d[i], v = state.blk[c[0]][c[1]][z][c[2]];
+    if (v === 0) return 0;
+    if (v < 256) tline2 += 1;
   }
   let filled = tline2 ? 1 : 0;
   // Pre-scan for mirror before processing (early returns skip it)
@@ -1602,32 +1528,53 @@ function settleBoard(cells) {
   return compactLines;
 }
 
-function removeline() {
-  if (state.spinlock > 0) state.spinlock -= 1;
-  if (state.hideblock > 0) state.hideblock -= 1;
-  if (state.hidenext > 0) state.hidenext -= 1;
-  if (state.speedup > 0) state.speedup -= 1;
-  if (state.speeddown > 0) state.speeddown -= 1;
-  if (state.holdlock > 0) state.holdlock -= 1;
+// Which heights hold anything. A line of an empty layer cannot be full (processLine returns at its first cell without doing anything), so
+// removeline() skips it; it looks again after every full line, whose items can add or move cells.
+function usedLayers() {
+  const used = new Array(26).fill(false);
+  for (let x = 0; x < 7; x++) for (let y = 0; y < 7; y++) {
+    const column = state.blk[x][y];
+    for (let z = 0; z < 26; z++) {
+      if (used[z]) continue;
+      const row = column[z];
+      for (let w = 0; w < 7; w++) if (row[w] !== 0) { used[z] = true; break; }
+    }
+  }
+  return used;
+}
+
+// the item timers count pieces: one tick per locked piece. The re-check after a line clear (cascade) is the same piece and does not tick.
+function removeline(cascade) {
+  if (!cascade) {
+    if (state.spinlock > 0) state.spinlock -= 1;
+    if (state.hideblock > 0) state.hideblock -= 1;
+    if (state.hidenext > 0) state.hidenext -= 1;
+    if (state.speedup > 0) state.speedup -= 1;
+    if (state.speeddown > 0) state.speeddown -= 1;
+    if (state.holdlock > 0) state.holdlock -= 1;
+  }
 
   let filledline = 0;
   const cells = { tline: 0 };
+  let used = usedLayers();
 
   // XY planes at given (z, w): check all x,y filled
   for (let w = 0; w < 7; w += 1) {
     for (let x = 0; x < 7; x += 1) {
       for (let z = 0; z < 26; z += 1) {
-        const coords = Array.from({ length: 7 }, (_, y) => [x, y, w]);
-        const result = processLine(cells, z, coords);
+        if (!used[z]) continue;
+        const result = processLine(cells, z, LINES_Y[w][x]);
         if (typeof result === "object" && result.hardReset) return 0;
+        if (typeof result === "object") used = usedLayers();
         filledline += result.filled || 0;
       }
     }
     for (let y = 0; y < 7; y += 1) {
       for (let z = 0; z < 26; z += 1) {
-        const coords = Array.from({ length: 7 }, (_, x) => [x, y, w]);
-        const result = processLine(cells, z, coords);
+        if (!used[z]) continue;
+        const result = processLine(cells, z, LINES_X[w][y]);
         if (typeof result === "object" && result.hardReset) return 0;
+        if (typeof result === "object") used = usedLayers();
         filledline += result.filled || 0;
       }
     }
@@ -1636,12 +1583,10 @@ function removeline() {
   // XW planes at given (y, z): check all x,w filled
   for (let y = 0; y < 7; y += 1) {
     for (let z = 0; z < 26; z += 1) {
-      const coords = [];
-      for (let x = 0; x < 7; x += 1)
-        for (let w = 0; w < 7; w += 1)
-          coords.push([x, y, w]);
-      const result = processLine(cells, z, coords);
+      if (!used[z]) continue;
+      const result = processLine(cells, z, PLANES_XW[y]);
       if (typeof result === "object" && result.hardReset) return 0;
+      if (typeof result === "object") used = usedLayers();
       filledline += result.filled || 0;
     }
   }
@@ -1649,53 +1594,46 @@ function removeline() {
   // YW planes at given (x, z): check all y,w filled
   for (let x = 0; x < 7; x += 1) {
     for (let z = 0; z < 26; z += 1) {
-      const coords = [];
-      for (let y = 0; y < 7; y += 1)
-        for (let w = 0; w < 7; w += 1)
-          coords.push([x, y, w]);
-      const result = processLine(cells, z, coords);
+      if (!used[z]) continue;
+      const result = processLine(cells, z, PLANES_YW[x]);
       if (typeof result === "object" && result.hardReset) return 0;
+      if (typeof result === "object") used = usedLayers();
       filledline += result.filled || 0;
     }
   }
 
   filledline += settleBoard(cells);
 
-  if (filledline !== 0) filledline += removeline();
+  if (filledline !== 0) filledline += removeline(true);
   return filledline;
 }
 
 function stickblock() {
   state.asc = 0;
-  for (let x = 0; x < 7; x += 1) {
-    for (let y = 0; y < 7; y += 1) {
-      for (let z = 0; z < 7; z += 1) {
-        for (let w = 0; w < 7; w += 1) {
-        if (!state.nowblock[x][y][z][w]) continue;
-        const bx = x + state.blockpos[0];
-        const by = y + state.blockpos[1];
-        const bz = z + state.blockpos[2];
-        const bw = w + state.blockpos[3];
-        if (bz + 1 < 26 && state.blk[bx][by][bz + 1][bw] !== 0) {
-          let it = 0;
-          let jt = 0;
-          if (bz === 0 || state.blk[bx][by][bz - 1][bw] !== 0) it += 1;
-          if (by === 6 || state.blk[bx][by + 1][bz][bw] !== 0) it += 1;
-          if (y !== 6 && state.nowblock[x][y + 1][z][w] !== 0) jt += 1;
-          if (by === 0 || state.blk[bx][by - 1][bz][bw] !== 0) it += 1;
-          if (y !== 0 && state.nowblock[x][y - 1][z][w] !== 0) jt += 1;
-          if (bx === 6 || state.blk[bx + 1][by][bz][bw] !== 0) it += 1;
-          if (x !== 6 && state.nowblock[x + 1][y][z][w] !== 0) jt += 1;
-          if (bx === 0 || state.blk[bx - 1][by][bz][bw] !== 0) it += 1;
-          if (x !== 0 && state.nowblock[x - 1][y][z][w] !== 0) jt += 1;
-          if (bw === 6 || state.blk[bx][by][bz][bw + 1] !== 0) it += 1;
-          if (w !== 6 && state.nowblock[x][y][z][w + 1] !== 0) jt += 1;
-          if (bw === 0 || state.blk[bx][by][bz][bw - 1] !== 0) it += 1;
-          if (w !== 0 && state.nowblock[x][y][z][w - 1] !== 0) jt += 1;
-          if (jt < 3 && it + jt > 3) state.asc += 1;
-        }
-        }
-      }
+  const cells = pieceCells(state.nowblock);   // the piece itself does not change below
+  for (let i = 0; i < cells.length; i += 4) {
+    const x = cells[i], y = cells[i + 1], z = cells[i + 2], w = cells[i + 3];
+    const bx = x + state.blockpos[0];
+    const by = y + state.blockpos[1];
+    const bz = z + state.blockpos[2];
+    const bw = w + state.blockpos[3];
+    if (bz + 1 < 26 && state.blk[bx][by][bz + 1][bw] !== 0) {
+      let it = 0;
+      let jt = 0;
+      if (bz === 0 || state.blk[bx][by][bz - 1][bw] !== 0) it += 1;
+      if (by === 6 || state.blk[bx][by + 1][bz][bw] !== 0) it += 1;
+      if (y !== 6 && state.nowblock[x][y + 1][z][w] !== 0) jt += 1;
+      if (by === 0 || state.blk[bx][by - 1][bz][bw] !== 0) it += 1;
+      if (y !== 0 && state.nowblock[x][y - 1][z][w] !== 0) jt += 1;
+      if (bx === 6 || state.blk[bx + 1][by][bz][bw] !== 0) it += 1;
+      if (x !== 6 && state.nowblock[x + 1][y][z][w] !== 0) jt += 1;
+      if (bx === 0 || state.blk[bx - 1][by][bz][bw] !== 0) it += 1;
+      if (x !== 0 && state.nowblock[x - 1][y][z][w] !== 0) jt += 1;
+      if (bw === 6 || state.blk[bx][by][bz][bw + 1] !== 0) it += 1;
+      if (w !== 6 && state.nowblock[x][y][z][w + 1] !== 0) jt += 1;
+      if (bw === 0 || state.blk[bx][by][bz][bw - 1] !== 0) it += 1;
+      if (w !== 0 && state.nowblock[x][y][z][w - 1] !== 0) jt += 1;
+      if (jt < 3 && it + jt > 3) state.asc += 1;
     }
   }
   if (state.asc !== 0) state.asc -= 1;
@@ -1704,41 +1642,30 @@ function stickblock() {
     state.score += state.gt;
     state.ht = now();
   }
-  for (let x = 0; x < 7; x += 1) {
-    for (let y = 0; y < 7; y += 1) {
-      for (let z = 0; z < 7; z += 1) {
-        for (let w = 0; w < 7; w += 1) {
-        if (state.nowblock[x][y][z][w] === 0) continue;
-        if (z + state.blockpos[2] > 8) return 1;
-        state.blk[x + state.blockpos[0]][y + state.blockpos[1]][z + state.blockpos[2]][w + state.blockpos[3]] = state.nowblock[x][y][z][w];
-        }
-      }
-    }
+  for (let i = 0; i < cells.length; i += 4) {
+    const x = cells[i], y = cells[i + 1], z = cells[i + 2], w = cells[i + 3];
+    if (z + state.blockpos[2] > 8) return 1;
+    state.blk[x + state.blockpos[0]][y + state.blockpos[1]][z + state.blockpos[2]][w + state.blockpos[3]] = state.nowblock[x][y][z][w];
   }
   if (window.__ev) window.__evPlaced(state.nowblock);
   // 자폭: placed immediately triggers destruction (radius 1 normal, 2 enforced)
   const _sdR = state.reinforce > 0 ? 2 : 1;
-  for (let x = 0; x < 7; x += 1) {
-    for (let y = 0; y < 7; y += 1) {
-      for (let z = 0; z < 7; z += 1) {
-        for (let w = 0; w < 7; w += 1) {
-        if (state.nowblock[x][y][z][w] !== 0 && (state.nowblock[x][y][z][w] & 255) === 1) {
-          const bx = x + state.blockpos[0];
-          const by = y + state.blockpos[1];
-          const bz = z + state.blockpos[2];
-          const bw = w + state.blockpos[3];
-          for (let x2 = bx - _sdR; x2 <= bx + _sdR; x2 += 1) {
-            for (let y2 = by - _sdR; y2 <= by + _sdR; y2 += 1) {
-              for (let z2 = bz - _sdR; z2 <= bz + _sdR; z2 += 1) {
-                for (let w2 = bw - _sdR; w2 <= bw + _sdR; w2 += 1) {
-                if (x2 >= 0 && x2 < 7 && y2 >= 0 && y2 < 7 && z2 >= 0 && z2 < 26 && w2 >= 0 && w2 < 7) {
-                  state.blk[x2][y2][z2][w2] = 0;
-                }
-                }
-              }
+  for (let i = 0; i < cells.length; i += 4) {
+    const x = cells[i], y = cells[i + 1], z = cells[i + 2], w = cells[i + 3];
+    if ((state.nowblock[x][y][z][w] & 255) === 1) {
+      const bx = x + state.blockpos[0];
+      const by = y + state.blockpos[1];
+      const bz = z + state.blockpos[2];
+      const bw = w + state.blockpos[3];
+      for (let x2 = bx - _sdR; x2 <= bx + _sdR; x2 += 1) {
+        for (let y2 = by - _sdR; y2 <= by + _sdR; y2 += 1) {
+          for (let z2 = bz - _sdR; z2 <= bz + _sdR; z2 += 1) {
+            for (let w2 = bw - _sdR; w2 <= bw + _sdR; w2 += 1) {
+            if (x2 >= 0 && x2 < 7 && y2 >= 0 && y2 < 7 && z2 >= 0 && z2 < 26 && w2 >= 0 && w2 < 7) {
+              state.blk[x2][y2][z2][w2] = 0;
+            }
             }
           }
-        }
         }
       }
     }
@@ -1834,9 +1761,11 @@ function tryHoldSwap() {
   rotate2();
 }
 
-function clickbutton(x, y) {
+function clickbutton(x, y, held = false) {
   x /= 0.96;
   y /= 0.96;
+  const onPad = (x - 0.452) * (x - 0.452) + (y + 1.109) * (y + 1.105) < 0.13;
+  if (held && !onPad) return 0;   // only the direction pad repeats while held: drop / hold / pause / menu buttons act once per press
   if (state.goverflg === 1 && -0.25 < x && x < 0.25 && -0.31 > y && y > -0.46) {
     if (BATTLE) { PolyBattle.replay(() => { state.goverflg = 0; }); return 0; }   // waits until the opponent has restarted too
     state.goverflg = 0;
@@ -1862,6 +1791,9 @@ function clickbutton(x, y) {
     state.about = (state.about + 1) % 6;
     return 0;
   }
+  // no game input behind the start / game-over / pause screens
+  const onPause = !BATTLE && 0.65 > x && x > 0.25 && 1.40 > y && y > 1.00;
+  if (state.startscreen || state.goverflg || (state.pause && !onPause)) return 0;
   // Minimap hit test: center (0.5, -0.34)
   if ((x - 0.5) * (x - 0.5) + (y + 0.265) * (y + 0.415) < 0.03) {
     state.floorz = (state.floorz + 1) % 7;
@@ -1871,7 +1803,7 @@ function clickbutton(x, y) {
   //   .  U  P        layout:  NW(ignore) N(Y+) NE(W+)
   //   L  .  R                 W(X-)      .     E(X+)
   //   M  D  .                 SW(W-)     S(Y-) SE(ignore)
-  if ((x - 0.452) * (x - 0.452) + (y + 1.109) * (y + 1.105) < 0.13) {
+  if (onPad) {
     // Rotate touch point back by -r1o around d-pad center
     const dx = x - 0.452, dy = y + 1.109;
     const cs = Math.cos(-state.r1o), sn = Math.sin(-state.r1o);
@@ -1931,7 +1863,7 @@ function clickbutton(x, y) {
     return 0;
   }
   if (0.15 > x && x > -0.10 && -1.28 < y && y < -1.08) { tryHoldSwap(); return 0; }          // hold
-  if (!BATTLE && 0.65 > x && x > 0.25 && 1.40 > y && y > 1.00) {
+  if (onPause) {
     if (state.pause && state._pauseStart && state.blindboard > 0) {
       state.blindboard += now() - state._pauseStart; state._pauseStart = 0;
     }
@@ -2043,7 +1975,7 @@ function handleTouches() {
       if ((state.ul > 0 && elapsed > 170) || (state.ul === 0 && elapsed > 50)) {
         state.otp = now();
         if (state.ul > 0) state.ul = 0;
-        else clickbutton(t0.x, t0.y);
+        else clickbutton(t0.x, t0.y, true);
       }
     }
     if (state.ft > 0) state.ft += 1;

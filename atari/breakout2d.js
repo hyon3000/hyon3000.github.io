@@ -8,7 +8,7 @@
   const COLS = 10, BW = FW / COLS, BH = 4.4, TOP = 12;
   const ROWS = 5;                                // five rows are always kept (see shiftRows)
   const S = { mode: 'start', level: 1, score: 0, started: false, clock: 0, best: 0, bricks: [], rows: ROWS, items: [], mul: 1, hideT: 0, ghostT: 0, powerT: 0, timeT: 0, timeMul: 1, fakes: [], cleared: 0, pending: 0, rowMsg: '', rowMsgT: 0, ball: null, px: FW / 2, pw: 18, ph: 2.4, py: FH - 9, held: { l: 0, r: 0 }, speed: 70,
-    about: 0, auto: false, autoT: 0, cw: 0, ch: 0, sc: 1, fx: 0, fy: 0, tex: null, bg: null, flash: 0, msg: '', msgT: 0, pointerX: null, paused: false };
+    about: 0, auto: false, autoT: 0, cw: 0, ch: 0, sc: 1, fx: 0, fy: 0, tex: null, bg: null, flash: 0, msg: '', msgT: 0, pointerX: null, paused: false, hold: false };
   try { S.best = parseInt(localStorage.getItem('breakout2d_best'), 10) || 0; } catch (e) {}
 
   function resize() {
@@ -58,16 +58,16 @@
     }
   }
   function resetBall() { S.ball = { x: S.px, y: S.py - 1.6, vx: 0, vy: 0, r: 1.6, stuck: true }; }
-  function newGame() { S.score = 0; S.started = false; S.px = FW / 2; S.mode = 'play'; S.nextRow = null; buildLevel(); }
+  function newGame() { S.auto = false; S.pointerX = null; S.score = 0; S.started = false; S.paused = false; S.msgT = 0; S.rowMsgT = 0; S.flash = 0; S.px = FW / 2; S.mode = 'play'; S.nextRow = null; buildLevel(); }
   function launch() {
-    if (S.mode !== 'play' || !S.ball.stuck) return;
+    if (S.mode !== 'play' || S.hold || !S.ball.stuck) return;
     if (!S.started) { S.started = true; S.score = 0; S.cleared = 0; S.clock = 0; }         // the score starts from 0 when the ball is shot for the first time
     const a = (Math.random() * 40 - 20) * Math.PI / 180;
     S.ball.stuck = false; S.ball.vx = S.speed * Math.sin(a); S.ball.vy = -S.speed * Math.cos(a);
   }
   
   function step(dt) {
-    if (S.mode !== 'play' || S.paused) return;
+    if (S.mode !== 'play' || S.paused || S.hold) return;
     trySpawn(dt);
     if (S.auto) autoPlay(dt);
     const mv = (S.held.r - S.held.l) * 115 * dt;
@@ -91,7 +91,8 @@
     S.autoT += dt;
     if (S.autoT >= 0.05) { S.autoT = 0; S.pointerX = AtariAI.act2d(S); }
   }
-  window.toggleAuto = function () { if (S.mode !== 'play') return S.auto; S.auto = !S.auto && !!(window.AtariAI && AtariAI.ready('2d')); if (!S.auto) S.pointerX = null; return S.auto; };
+  window.newGame = newGame;
+  window.toggleAuto = function () { if (S.mode !== 'play' && !S.auto) return false; S.auto = !S.auto && !!(window.AtariAI && AtariAI.ready('2d')); if (!S.auto) S.pointerX = null; return S.auto; };
   function spawnFakes() {                        // the decoys pop out of the real ball: same position, random directions
     for (let k = 0; k < 2; k++) {
       const a = (Math.random() * 0.5 + 0.25) * Math.PI * (Math.random() < 0.5 ? -1 : 1) + (Math.random() < 0.5 ? 0 : Math.PI);
@@ -231,6 +232,10 @@
     if (S.items.length) { let low = S.items[0]; for (const it of S.items) if (it.y > low.y) low = it; BO.drawItemInfo(ctx, cw, ch * 0.738, low.type); }         // what the falling item does
     if (S.rowMsgT > 0) BO.drawLineStringCentered(ctx, cw / 2, ch * 0.33, cw * 0.05, S.rowMsg, '#8f8');
     if (S.mode === 'play' && S.ball.stuck) { const fs = Math.max(9, Math.floor(cw * 0.03)); ctx.font = 'bold ' + fs + 'px monospace'; ctx.fillStyle = '#ff9'; ctx.textAlign = 'center'; ctx.fillText('Tap / Space: launch', cw / 2, fy + (FH - 22) * sc); }
+    if ((S.paused || S.hold) && S.mode === 'play') {
+      ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(fx, ch * 0.475, FW * sc, cw * 0.13);
+      BO.drawLineStringCentered(ctx, cw / 2, ch * 0.475 + cw * 0.028, cw * 0.075, 'PAUSED', '#0ff');
+    }
     // buttons
     if (S.mode === 'over') {
       ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.fillRect(fx, fy, FW * sc, FH * sc);
@@ -245,6 +250,7 @@
   function inRect(p, r) { return p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h; }
   // The paddle only moves while the mouse button (or a finger) is down on the field and dragged: it keeps its offset to the pointer (no jump); a tap / click without dragging launches.
   canvas.addEventListener('pointerdown', function (e) {
+    if (!e.isPrimary) return;                                             // a second finger does not take over the drag
     const p = pos(e); canvas.setPointerCapture && canvas.setPointerCapture(e.pointerId);
     if (S.mode === 'start') {                                             // START / ABOUT buttons; while the ABOUT pages are open a tap shows the next page
       if (S.about) { S.about = S.about >= window.ATARI_ABOUT_PAGES ? 0 : S.about + 1; return; }
@@ -253,31 +259,43 @@
       return;
     }
     if (S.mode === 'over') { newGame(); return; }
+    if (e.pointerType === 'mouse' && e.button !== 0) return;              // a right click opens a menu and may never send pointerup
     S.auto = false; S.drag = { x: p.x, px: S.px, moved: false }; S.pointerX = null;           // (touching the field takes over from the auto play)
   });
   canvas.addEventListener('pointermove', function (e) {
-    if (S.mode !== 'play' || !S.drag) return; const p = pos(e);
+    if (!e.isPrimary || S.mode !== 'play' || !S.drag) return; const p = pos(e);
     if (Math.abs(p.x - S.drag.x) > 6) S.drag.moved = true;
     if (S.drag.moved) S.pointerX = S.drag.px + (p.x - S.drag.x) / S.sc;
   });
-  window.addEventListener('pointerup', function () { S.held.l = S.held.r = 0; if (S.drag && !S.drag.moved && S.mode === 'play') launch(); S.drag = null; S.pointerX = null; });
+  window.addEventListener('pointerup', function (e) { if (!e.isPrimary) return; S.held.l = S.held.r = 0; if (S.drag && !S.drag.moved && S.mode === 'play') launch(); S.drag = null; S.pointerX = null; });
+  window.addEventListener('pointercancel', function (e) { if (e.isPrimary) { S.drag = null; S.pointerX = null; } });
+  window.addEventListener('blur', function () { S.held.l = S.held.r = 0; });       // the keyup would be lost
+  window.addEventListener('keydown', function (e) { if (e.repeat && /^F[2-5]$/.test(e.key)) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);      // a held F key acts once
   window.addEventListener('keydown', function (e) {
+    if (e.ctrlKey || e.altKey || e.metaKey) return;                       // browser shortcuts are not moves
     const k = e.key;
+    if (S.mode === 'play' && /^(arrowleft|arrowright|a|d)$/i.test(k)) S.auto = false;     // (the keys take over from the auto play like touching does)
     if (k === 'ArrowLeft' || k === 'a' || k === 'A') { S.held.l = 1; e.preventDefault(); }
     else if (k === 'ArrowRight' || k === 'd' || k === 'D') { S.held.r = 1; e.preventDefault(); }
     else if (k === ' ' || k === 'Enter' || k === 'ArrowUp') { e.preventDefault(); if (S.mode === 'start' && S.about) S.about = S.about >= window.ATARI_ABOUT_PAGES ? 0 : S.about + 1; else if (S.mode !== 'play') newGame(); else launch(); }
-    else if (k === 'p' || k === 'P') S.paused = !S.paused;
-    else if (k === 'F3') { e.preventDefault(); window.toggleAuto(); }
+    else if (k === 'p' || k === 'P') { if (S.mode === 'play' && !e.repeat) S.paused = !S.paused; }
+    else if (k === 'F2') { e.preventDefault(); newGame(); } else if (k === 'F3') { e.preventDefault(); window.toggleAuto(); }
   });
   window.addEventListener('keyup', function (e) { const k = e.key; if (k === 'ArrowLeft' || k === 'a' || k === 'A') S.held.l = 0; if (k === 'ArrowRight' || k === 'd' || k === 'D') S.held.r = 0; });
 
-  let last = 0;
+  // the shell holds the game while How to Play is open (S.paused stays the player's own pause, so closing the dialog never undoes it); on file:// it sends messages instead of calling
+  window.setHold = function (on) { S.hold = !!on; };
+  window.addEventListener('message', function (e) { const m = e.data; if (e.source !== window.parent || !m) return; if (m.atariCmd === 'hold') window.setHold(m.on); else if (m.atariCmd === 'new') newGame(); else if (m.atariCmd === 'auto') window.toggleAuto(); });
+  let last = 0, shownAuto = false;
+  function syncAuto() {                        // the menu check mark of the shell follows S.auto (F3 in the frame, touching the field)
+    if (S.auto !== shownAuto) { shownAuto = S.auto; try { if (parent.markAuto) parent.markAuto(S.auto); } catch (e) { parent.postMessage({ atari: 'auto', on: S.auto }, '*'); } }      // (file://: the frames cannot touch each other)
+  }
   function frame(t) {
     window.__atariAbout = S.mode === 'start' ? S.about : 0;
     const dt = Math.min(0.05, (t - last) / 1000 || 0); last = t;
     if (S.flash > 0) S.flash -= dt;
     for (const row of S.bricks) for (const b of row) if (b && b.flash > 0) b.flash -= dt;
-    step(dt); draw(); requestAnimationFrame(frame);
+    step(dt); draw(); syncAuto(); requestAnimationFrame(frame);
   }
   window.__bo = { S: S, step: step, launch: launch, newGame: newGame, FW: FW, FH: FH };
   resize(); buildLevel();

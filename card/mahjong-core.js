@@ -418,8 +418,8 @@ GP.actDiscardPhase = function (p, a) {
       P.hand.splice(P.hand.indexOf(a.id), 1);
       P.melds[mi].type = 'kakan'; P.melds[mi].ids.push(a.id); P.melds[mi].added = a.id;
       this.kakanP = p; this.kakanTile = a.id;
-      this.anyCall = true; this.clearIppatsu();
-      // chankan reaction
+      this.anyCall = true;
+      // chankan reaction (ippatsu survives it: a robbed kan is never completed)
       var react = {}, any = false;
       for (var q = 0; q < 4; q++) {
         if (q === p) continue;
@@ -439,6 +439,7 @@ GP.actDiscardPhase = function (p, a) {
   return 'bad action';
 };
 GP.finishKakan = function (p) {
+  this.clearIppatsu();
   this.kanCount++; this.kanBy.push(p); this.pendingKanDora++; this.liveEnd--;
   this.drawRinshan(p);
 };
@@ -507,11 +508,12 @@ GP.reactOptions = function (q, id, chankan) {
     if (!furi) {
       var res = this.evalWin(q, id, { tsumo: false, chankan: chankan, haitei: false, houtei: !chankan && this.wallLeft() === 0 });
       if (this.hasYakuWin(res)) { o.ron = true; o.eval = res; any = true; }
+      else P.furitenTemp = true;   // a winning tile that passes for lack of yaku still causes temporary furiten
     } else if (this.hasYakuLoose(q, id, chankan)) { o.furiten = true; this.furitenNotice = { p: q, n: (this.furitenNotice ? this.furitenNotice.n : 0) + 1 }; }
   }
   c[k]--;
   if (chankan) return any ? o : null;
-  if (!P.riichi && this.wallLeft() > 0) {
+  if (!P.riichi && this.wallLeft() > 0 && !this.fourKans()) {   // after the 4th kan the discard can only be ronned
     var same = P.hand.filter(function (x) { return (x >> 2) === k; });
     if (same.length >= 2) { o.pon = same.slice(0, 2); any = true; if (same.length >= 3 && this.kanCount < 4) { o.kan = same.slice(0, 3); } }
     if (same.length >= 3 && this.kanCount < 4) { o.kan = same.slice(0, 3); any = true; }
@@ -653,6 +655,9 @@ GP.establishRiichi = function (p, calledTile) {
   return false;
 };
 
+/* four kans by two or more players: abortive draw once the discard is not ronned */
+GP.fourKans = function () { var by = this.kanBy; return this.kanCount === 4 && by.some(function (x) { return x !== by[0]; }); };
+
 /* after a discard nobody called / ronned */
 GP.afterPass = function (p) {
   this.react = null;
@@ -664,10 +669,7 @@ GP.afterPass = function (p) {
     var f = this.firstDiscards[0];
     if (f >= 27 && f <= 30 && this.firstDiscards.every(function (x) { return x === f; })) { this.abort('suufon', -1); return; }
   }
-  if (this.kanCount === 4) {
-    var d = this.kanBy.some(function (x) { return x !== this.kanBy[0]; }, this);
-    if (d) { this.abort('suukan', -1); return; }
-  }
+  if (this.fourKans()) { this.abort('suukan', -1); return; }
   if (this.wallLeft() <= 0) { this.exhaustive(); return; }
   this.turn = this.next(p);
   this.draw(this.turn);
@@ -758,7 +760,7 @@ GP.endRound = function (r) {
   r.scores = this.players.map(function (p) { return p.score; });
   r.doraInds = this.doraInds(); r.uraInds = this.uraInds();
   r.hands = this.players.map(function (p) { return p.hand.slice(); });
-  r.melds = this.players.map(function (p) { return p.melds.map(function (m) { return { type: m.type, ids: m.ids.slice() }; }); });
+  r.melds = this.players.map(function (p) { return p.melds.map(function (m) { return { type: m.type, ids: m.ids.slice(), from: m.from, called: m.called, added: m.added }; }); });
   r.riichi = this.players.map(function (p) { return p.riichi; });
   // next round bookkeeping
   var nextRound = this.roundNum, nextHonba = this.honba;

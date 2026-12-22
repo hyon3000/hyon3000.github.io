@@ -2,7 +2,7 @@
 // GRID: simple cubic grid, one bubble per 1x1x1 cell (cell (k, i, j): k = layer counted from the ceiling, i / j = column on the floor).  Every bubble touches its 6 face neighbours
 // (up / down / left / right / front / back); that is what "connected" means for popping (>= 3 of the same colour) and for hanging from the ceiling (layer 0 = ceiling).
 // A bubble that flies (radius 0.5) bounces off the 4 walls, sticks when its centre is closer than 0.92 to a bubble centre or when it reaches the ceiling layer, and
-// is put into the nearest empty cell that touches the ceiling or a bubble.  Software Canvas2D projection with painter's algorithm (like the Atari 3D game).
+// is put into the nearest empty cell that touches the ceiling or a bubble.  Software Canvas2D projection with painter's algorithm (like other 3D shooters).
 // Physics runs in (x, y) = floor, z = height; world used for drawing is (X, Y, Z) = (x, z, y).
 (function () {
   'use strict';
@@ -60,7 +60,7 @@
     for (let c = 0; c < S.nc; c++) if (present(g).indexOf(c) < 0) { for (let t = 0; t < 99; t++) { const q = Math.floor(Math.random() * N * N); if (g[0][q] >= 0 || g[1][q] >= 0) { g[g[0][q] >= 0 ? 0 : 1][q] = c; break; } } }
     S.grid = g; S.cur = pickColor(); S.next = pickColor();
   }
-  function newGame() { S.score = 0; S.mode = 'play'; buildLevel(1); S.shotCount = 0; S.msg = ''; S.msgT = 0; aimFromFloor(3.8, 3.9); S.yaw = -0.5; S.pitch = 0.5; }
+  function newGame() { setAuto(false); S.score = 0; S.mode = 'play'; buildLevel(1); S.shotCount = 0; S.msg = ''; S.msgT = 0; aimFromFloor(3.8, 3.9); S.yaw = -0.5; S.pitch = 0.5; }
 
   // ---------------- physics ----------------
   function dirOf(az, el) { return [Math.cos(el) * Math.cos(az), Math.cos(el) * Math.sin(az), Math.sin(el)]; }
@@ -154,6 +154,32 @@
     return sc;
   }
   function bestShot() {
+    const W = BO.wasm();
+    if (W) { try { return bestShotWasm(W); } catch (e) { BO.wasmFailed(); } }
+    return bestShotJS();
+  }
+  // the same search with the simulation in WASM (wasm-src/bubble.c, a port of trace / snapCell / resolve / evalCell: keep them in step); the angles stay here
+  function bestShotWasm(W) {
+    const mem = W.memory.buffer, angles = [];
+    for (let a = 0; a < 360; a += 3) for (let e = 20; e <= 88; e += 5.7) angles.push([a * Math.PI / 180, e * Math.PI / 180]);
+    const n = angles.length, dirs = new Float64Array(mem, W.dirs(), n * 3), grid = new Int8Array(mem, W.grid(), MAXK * N * N);
+    for (let i = 0; i < n; i++) dirs.set(dirOf(angles[i][0], angles[i][1]), 3 * i);
+    for (let k = 0; k < MAXK; k++) grid.set(S.grid[k], k * N * N);
+    W.trace3(n);
+    const hit = new Int32Array(mem, W.hit(), n), bounce = new Int32Array(mem, W.bounce(), n), score = new Int32Array(mem, W.score(), n);
+    let best = null;
+    for (const swp of [false, true]) {
+      if (swp && S.next === S.cur) continue;
+      W.eval3(n, swp ? S.next : S.cur, S.since);
+      for (let i = 0; i < n; i++) {
+        const q = hit[i]; if (q < 0) continue;
+        const sb = score[i] - bounce[i] * 0.2;
+        if (!best || sb > best.score + (swp ? 4 : 0)) best = { score: sb, az: angles[i][0], el: angles[i][1], cell: [Math.floor(q / (N * N)), Math.floor(q / N) % N, q % N], swap: swp };
+      }
+    }
+    return best;
+  }
+  function bestShotJS() {
     let best = null; const cache = {};
     for (const swp of [false, true]) {
       const col = swp ? S.next : S.cur; if (swp && S.next === S.cur) continue;
@@ -172,8 +198,9 @@
   // keep the shell's menu check mark in sync (direct call, or postMessage when the frames cannot touch each other, e.g. file:// in Chrome)
   function setAuto(v) { v = !!v; if (S.auto === v) return; S.auto = v; notifyAuto(); }
   function notifyAuto() { try { if (window.parent !== window) window.parent.postMessage({ bubble: 'autoState', on: S.auto }, '*'); } catch (e) {} }
-  window.addEventListener('message', function (e) { const m = e.data; if (!m || !m.bubbleCmd) return; if (m.bubbleCmd === 'auto') window.toggleAuto(); else if (m.bubbleCmd === 'hint') window.giveHint(); });
+  window.addEventListener('message', function (e) { const m = e.data; if (!m || !m.bubbleCmd) return; if (m.bubbleCmd === 'new') window.newGame(); else if (m.bubbleCmd === 'auto') window.toggleAuto(); else if (m.bubbleCmd === 'hint') window.giveHint(); });
   window.giveHint = function () { if (S.mode !== 'play' || S.shot || S.plan) return false; return makePlan(0.8); };
+  window.newGame = newGame;
   window.toggleAuto = function () { if (S.mode !== 'play') { newGame(); setAuto(true); return true; } setAuto(!S.auto); S.plan = null; return S.auto; };
 
   function step(dt) {
@@ -181,7 +208,7 @@
     S.fx = S.fx.filter(function (f) { return f.k === 'pop' ? f.t < 0.3 : f.p[2] > -1; });
     if (S.msgT > 0) S.msgT -= dt; if (S.flash > 0) S.flash -= dt;
     if (S.mode !== 'play') return;
-    if (S.held.l || S.held.r || S.held.u || S.held.d) { S.az += (S.held.r - S.held.l) * 1.2 * dt; S.el = Math.max(0.35, Math.min(1.53, S.el + (S.held.u - S.held.d) * 0.8 * dt)); S.plan = null; }
+    if (S.held.l || S.held.r || S.held.u || S.held.d) { S.az += (S.held.l - S.held.r) * 1.2 * dt; S.el = Math.max(0.35, Math.min(1.53, S.el + (S.held.u - S.held.d) * 0.8 * dt)); S.plan = null; }
     if (S.shot) stepShot(dt);
     else if (S.plan) { S.plan.t -= dt; if (S.plan.t <= 0) fire(); }
     else if (S.auto && ready()) { S.autoT += dt; if (S.autoT > 0.25) { S.autoT = 0; makePlan(0.4); } }
@@ -328,14 +355,17 @@
     else if (d.kind === 'view') { S.yaw = d.yaw - (p.x - d.x) / S.cw * 3.2; S.pitch = Math.max(0.12, Math.min(1.3, d.pitch + (p.y - d.y) / S.ch * 2.2)); }
   });
   window.addEventListener('pointerup', function () { const d = S.drag; S.drag = null; if (d && d.kind === 'aim' && S.mode === 'play') fire(); });
+  window.addEventListener('keydown', function (e) { if (e.repeat && /^F[2-5]$/.test(e.key)) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);      // a held F key acts once
   window.addEventListener('keydown', function (e) {
     const k = e.key;
-    if (k === 'F3') { e.preventDefault(); window.toggleAuto(); } else if (k === 'F4') { e.preventDefault(); window.giveHint(); }
-    else if (k === ' ' || k === 'Enter') { e.preventDefault(); if (S.mode !== 'play') newGame(); else { setAuto(false); fire(); } }
+    if (e.ctrlKey || e.altKey || e.metaKey) return;                                             // Ctrl / Alt / Meta combinations belong to the browser
+    if (k === 'F2') { e.preventDefault(); newGame(); } else if (k === 'F3') { e.preventDefault(); window.toggleAuto(); } else if (k === 'F4') { e.preventDefault(); window.giveHint(); }
+    else if (k === ' ' || k === 'Enter') { e.preventDefault(); if (S.mode !== 'play') { if (!e.repeat && (S.mode === 'start' || performance.now() - S.over0 > 500)) newGame(); } else { setAuto(false); fire(); } }
     else if (k === 'ArrowLeft') { S.held.l = 1; e.preventDefault(); } else if (k === 'ArrowRight') { S.held.r = 1; e.preventDefault(); } else if (k === 'ArrowUp') { S.held.u = 1; e.preventDefault(); } else if (k === 'ArrowDown') { S.held.d = 1; e.preventDefault(); }
     else if (k === 'q' || k === 'Q') S.yaw += 0.12; else if (k === 'e' || k === 'E') S.yaw -= 0.12; else if (k === 'x' || k === 'X') swap();
   });
   window.addEventListener('keyup', function (e) { const k = e.key; if (k === 'ArrowLeft') S.held.l = 0; if (k === 'ArrowRight') S.held.r = 0; if (k === 'ArrowUp') S.held.u = 0; if (k === 'ArrowDown') S.held.d = 0; });
+  window.addEventListener('blur', function () { S.held.l = 0; S.held.r = 0; S.held.u = 0; S.held.d = 0; });   // a key released while the page has no focus never reaches keyup
 
   let last = 0;
   function frame(t) { const dt = Math.min(0.05, (t - last) / 1000 || 0); last = t; step(dt); draw(); requestAnimationFrame(frame); }
@@ -351,7 +381,7 @@
   }
   function run(sec) { const n = Math.round(sec * 60); for (let i = 0; i < n; i++) { step(1 / 60); if (S.mode === 'over') break; } }
   window.__bb = { mode: '3d', addRow: addRow, maxLayer: maxLayer, S: S, step: step, run: run, newGame: newGame, buildLevel: buildLevel, loadGrid: loadGrid, shootSync: shootSync, trace: trace, fire: fire, swap: swap, count: count, present: present, resolve: resolve,
-    numColors: BO.numColors, bestShot: bestShot, giveHint: function () { return window.giveHint(); }, mapXform: mapXform, toFloor: toFloor, proj: projW, aimFromFloor: aimFromFloor };
+    numColors: BO.numColors, bestShot: bestShot, bestShotJS: bestShotJS, giveHint: function () { return window.giveHint(); }, mapXform: mapXform, toFloor: toFloor, proj: projW, aimFromFloor: aimFromFloor };
   resize(); buildLevel(1);
   Promise.all([BO.loadTexture(1), BO.loadStartBg()]).then(function (r) { S.tex = r[0]; S.bg = r[1]; });
   requestAnimationFrame(frame);

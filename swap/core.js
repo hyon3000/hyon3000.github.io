@@ -23,7 +23,7 @@
     const idx = function (x, y, z) { return (y * D + (z || 0)) * W + x; };
     G.X = X; G.Y = Y; G.Z = Z; G.idx = idx;
     if (D > 1) for (let i = 0; i < N; i++) { const x = X(i), y = Y(i), z = Z(i); G.sel[i] = x === 0 || x === W - 1 || z === 0 || z === D - 1 || y === H - 1; }   // 3D: the outer shell (4 sides + top)
-    try { G.best = parseInt(localStorage.getItem(G.key), 10) || 0; } catch (e) {}
+    try { G.best = Math.max(0, parseInt(localStorage.getItem(G.key), 10) || 0); } catch (e) {}
     G.saveBest = function () { if (G.score > G.best) { G.best = G.score; try { localStorage.setItem(G.key, String(G.best)); } catch (e) {} } };
     G.targetScale = opts.targetScale || 1;
     G.scoreDiv = opts.scoreDiv || 1; G.frac = 0;      // shown score = raw points / scoreDiv (3D: 20); the remainder is carried so small gains are not lost
@@ -144,6 +144,7 @@
       G.pops = []; G.msg = ''; G.msgT = 0; G.a = G.b = -1; G.autoT = 0; G.overT = 0; G.swaps = 0; G.pre = null; G.matched = null;
       G.g = G.randomBoard() || new Array(N).fill(0); G.off.fill(0); if (G.onNew) G.onNew();
     };
+    G.userNewGame = function () { G.setAuto(false); G.newGame(); };      // started by the player: auto play goes off (its own restarts call newGame)
     // test helper: rows[y][z] strings are not needed in 2D: load(['abc..', ...]) top row first, '.' = empty; 3D: array of layers (top first) of row strings
     G.load = function (layers) {
       G.g = new Array(N).fill(-1);
@@ -243,6 +244,7 @@
     G.setAuto = function (v) { v = !!v; if (G.auto === v) return; G.auto = v; G.autoT = 0; G.notifyAuto(); };
     G.notifyAuto = function () { try { if (window.parent !== window) window.parent.postMessage({ swap: 'autoState', on: G.auto }, '*'); } catch (e) {} };
     G.install = function () {
+      window.newGame = function () { G.userNewGame(); };
       window.toggleAuto = function () {
         if (G.mode !== 'play') { G.newGame(); G.setAuto(true); return true; }
         G.plan = null; G.pendingHint = false; G.setAuto(!G.auto); return G.auto;
@@ -253,8 +255,9 @@
         if (G.phase !== 'idle') { G.pendingHint = true; return true; }      // wait until the board has settled, then do exactly one best swap
         return G.makePlan(0.8);
       };
-      window.addEventListener('message', function (e) { const m = e.data; if (!m || !m.swapCmd) return; if (m.swapCmd === 'auto') window.toggleAuto(); else if (m.swapCmd === 'hint') window.giveHint(); });
-      window.addEventListener('keydown', function (e) { if (e.key === 'F3') { e.preventDefault(); window.toggleAuto(); } else if (e.key === 'F4') { e.preventDefault(); window.giveHint(); } });
+      window.addEventListener('message', function (e) { const m = e.data; if (!m || !m.swapCmd) return; if (m.swapCmd === 'new') window.newGame(); else if (m.swapCmd === 'auto') window.toggleAuto(); else if (m.swapCmd === 'hint') window.giveHint(); });
+      window.addEventListener('keydown', function (e) { if (e.repeat && /^F[2-5]$/.test(e.key)) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);      // a held F key acts once
+      window.addEventListener('keydown', function (e) { if (e.key === 'F2') { e.preventDefault(); window.newGame(); } else if (e.key === 'F3') { e.preventDefault(); window.toggleAuto(); } else if (e.key === 'F4') { e.preventDefault(); window.giveHint(); } });
     };
     return G;
   }

@@ -62,6 +62,8 @@ canvas { touch-action: none; }
 
   </style>
   <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+  <script src="mine3d-wasm.js"></script>
+  <script src="mine3d-engine.js"></script>
 </head>
 <body>
   <div id="loading-overlay"><div class="box">Generating…</div></div>
@@ -129,9 +131,23 @@ function stopParentTimer(finalSend=true){
     useColor: getBoolParam(sp, "usecolor", true), // 기본 true
   };
 
-  CONFIG.cols = Math.max(1, CONFIG.cols);
-  CONFIG.rows = Math.max(1, CONFIG.rows);
-  CONFIG.depths = Math.max(1, CONFIG.depths);
+  // Largest board that stays playable (40x40x40). index.html uses the same number (MAX_CELLS_3D).
+  const MAX_CELLS_3D = 64000;
+  // Above this, plain cubes and numbers are drawn instanced (see "large board view").
+  const LARGE_CELLS = 4096;
+  function clampSize3D(x, y, z){
+    const d = [Math.max(1, x|0), Math.max(1, y|0), Math.max(1, z|0)];
+    if (d[0]*d[1]*d[2] <= MAX_CELLS_3D) return d;
+    // cut the long sides to one common length: the largest that fits
+    let lo = 1, hi = MAX_CELLS_3D;
+    while (lo < hi){
+      const mid = (lo + hi + 1) >> 1;
+      if (d.reduce((p, v) => p * Math.min(v, mid), 1) <= MAX_CELLS_3D) lo = mid; else hi = mid - 1;
+    }
+    return d.map(v => Math.min(v, lo));
+  }
+
+  [CONFIG.cols, CONFIG.rows, CONFIG.depths] = clampSize3D(CONFIG.cols, CONFIG.rows, CONFIG.depths);
   CONFIG.minesPerCell = clampInt(CONFIG.minesPerCell, 0, 6);
   CONFIG.whiteMinesPerCell = clampInt(CONFIG.whiteMinesPerCell, 0, 6);
   CONFIG.minesTotal = Math.max(0, CONFIG.minesTotal);
@@ -230,6 +246,7 @@ function refreshColorsNow(){
 
   // 모든 열린 칸의 숫자 다시 입히기
   for (const c of cells){
+    __touch(c);
     if (!c.isOpen) continue;
     if (c._numberSprite){
       c.content.remove(c._numberSprite);
@@ -240,6 +257,7 @@ function refreshColorsNow(){
       continue;
     } else if (c.adjValue === 1000){
       const spr = getNumberSprite("0", numberColorByRule(0));
+      inheritLayersFromCell(c, spr);
       spr.userData.cell = c;
       c.content.add(spr);
       c._numberSprite = spr;
@@ -280,9 +298,7 @@ function setFace(status){
   postToParent({ type: "face", status });
 }
 function normalizeInitPayload(p){
-  const cols  = Math.max(1, (p?.cols|0));
-  const rows  = Math.max(1, (p?.rows|0));
-  const depth = Math.max(1, (p?.depth|0));
+  const [cols, rows, depth] = clampSize3D(p?.cols, p?.rows, p?.depth);
 
   const minesPerCell       = Math.max(0, Math.min(6, (p?.minespercell|0)));
   const whiteMinesPerCell  = Math.max(0, Math.min(6, (p?.whiteminespercell|0)));
@@ -333,8 +349,7 @@ function rebuildBoardAfterInit(){
     __BRIDGE.bootTimeout = null;
   }
   resetGame();
-  setFace(0);
-  showOverlay(false);
+  if (!_is_generating){ setFace(0); showOverlay(false); } // a large board is still being built
 }
 
 
@@ -380,6 +395,7 @@ function __hideMarksVisualOnly(c){
 }
 
 function __setDeadCube(c, colorHex, opacity){
+  __touch(c);
   c.cube.visible = true;
   c.cube.material.color.setHex(colorHex);
   c.cube.material.opacity = opacity;
@@ -389,8 +405,9 @@ function __setDeadCube(c, colorHex, opacity){
 
 function __renderNumberOnly(c){
   // cube는 사라진 상태에서 숫자만 보이게(열린칸처럼)
+  __touch(c);
   c.content.visible = true;
-  c.mineGroup.visible = false;
+  if (c.mineGroup) c.mineGroup.visible = false;
 
   __hideMarksVisualOnly(c);
   c.showX(false);
@@ -409,6 +426,7 @@ function __renderNumberOnly(c){
   }
   if (c.adjValue === 1000){
     const spr = getNumberSprite("0", numberColorByRule(0));
+    inheritLayersFromCell(c, spr);
     spr.userData.cell = c;
     c.content.add(spr);
     c._numberSprite = spr;
@@ -423,15 +441,17 @@ function __renderNumberOnly(c){
 
 function __showFakeMineForWrongFlag(c){
   // "지뢰 없는 칸에 깃발" → 흰 반투명 + 지뢰 + X
+  __touch(c);
+  c.makeMines(1);
   c.content.visible = true;
   c.mineGroup.visible = true;
 
   // mineValue=0 이라 buildMinesVisual()이 안 켜주므로 1개를 수동으로 켬
-  for (let i=0;i<6;i++){
+  for (let i=0;i<c.mineSpheres.length;i++){
     const s = c.mineSpheres[i];
     s.visible = (i === 0);
     if (i === 0){
-      s.material.color.setHex(0x000000);
+      s.material = mineMat(0x000000);
       s.position.set(0,0,0);
     }
   }
@@ -445,8 +465,8 @@ function revealAfterDeath_WinXP(hitCell=null){
     // 1) 지뢰칸: 전부 cube 보이게 + 지뢰
     if (c.mineValue !== 0){
       c.content.visible = true;
-      c.mineGroup.visible = true;
       c.buildMinesVisual();
+      c.mineGroup.visible = true;
 
       __hideMarksVisualOnly(c);
       c.showX(false);
@@ -464,6 +484,7 @@ function revealAfterDeath_WinXP(hitCell=null){
 
     // 2) 이미 열려있던 칸: 숫자 유지(그대로)
     if (c.isOpen){
+      __touch(c);
       c.cube.visible = false;
       c.showX(false);
       continue;
@@ -607,6 +628,117 @@ __ptrStart.delete(__PICK.source+"|"+pointerId);
 
   const numberSpriteCache = new Map();
 
+  // ===== large board view =====
+  // One scene object per cell costs one draw call (and one scene traversal step) per cell. Above LARGE_CELLS,
+  // untouched closed cubes and plain numbers are instead drawn as two instanced meshes (slot = cell index).
+  // Every other cell (flag, "?", hover, pressed, mine, X, side view neighbourhood) is added to the scene as
+  // before. The Cell objects stay the only game state: call __touch(cell) after changing how one looks.
+  let view = null;
+  const __dummy = new THREE.Object3D();
+  function __touch(c){ if (view && c) view.dirty.add(c); }
+
+  function createLargeView(count, board){
+    const hidden = new THREE.Matrix4().makeScale(0,0,0);
+    const instanced = (geo, mat) => {
+      const m = new THREE.InstancedMesh(geo, mat, count);
+      for (let i=0;i<count;i++) m.setMatrixAt(i, hidden);
+      m.frustumCulled = false;
+      board.add(m);
+      return m;
+    };
+    const cubes = instanced(CUBE_GEO, new THREE.MeshStandardMaterial({
+      color:0xffffff, transparent:true, opacity:OPACITY_CLOSED,
+      roughness:0.25, metalness:0.0, depthWrite:true,
+      emissive:0x000000, emissiveIntensity:0.35 }));
+
+    // numbers: camera facing quads sharing one texture atlas
+    const COLS = 16, PX = 128;
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = COLS*PX;
+    const ctx = canvas.getContext("2d");
+    ctx.font = "bold 70px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const tex = new THREE.CanvasTexture(canvas);
+    const geo = new THREE.PlaneGeometry(0.68, 0.68);
+    const offsets = new THREE.InstancedBufferAttribute(new Float32Array(2*count), 2);
+    geo.setAttribute("atlasOffset", offsets);
+    const mat = new THREE.MeshBasicMaterial({ map: tex, transparent:true, alphaTest:0.3 });
+    mat.onBeforeCompile = (sh) => {
+      sh.vertexShader = "attribute vec2 atlasOffset;\n" + sh.vertexShader
+        .replace("#include <uv_vertex>", "#include <uv_vertex>\nvMapUv = vMapUv * " + (1/COLS).toFixed(6) + " + atlasOffset;")
+        .replace("#include <project_vertex>",
+          "vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4(0.0,0.0,0.0,1.0);\nmvPosition.xy += position.xy;\ngl_Position = projectionMatrix * mvPosition;");
+    };
+    const numbers = instanced(geo, mat);
+    // draw before the single cells, so that their half transparent cubes blend over the instanced ones
+    cubes.renderOrder = -2;
+    numbers.renderOrder = -1;
+
+    const slots = new Map();
+    const atlas = (text, color) => {
+      const key = text + "|" + color;
+      let n = slots.get(key);
+      if (n === undefined){
+        n = slots.size;
+        slots.set(key, n);
+        const col = n % COLS, row = (n / COLS) | 0;
+        ctx.fillStyle = color;
+        ctx.fillText(text, col*PX + PX/2, row*PX + PX/2 + 2);
+        tex.needsUpdate = true;
+      }
+      return [(n % COLS)/COLS, 1 - (((n / COLS)|0) + 1)/COLS];
+    };
+    return { board, cubes, numbers, offsets, atlas, dirty:new Set(), drawn:"" };
+  }
+
+  // decide how one cell is drawn
+  function syncCell(c){
+    const i = idx(c.x, c.y, c.z);
+    const cube = c.cube, m = cube.material, spr = c._numberSprite;
+    const inSide = c.group.layers.isEnabled(L_ASSIST_CELLS);
+    const extra = c.markType !== MARK_NONE || c.xMark?.visible || (c.content.visible && c.mineGroup?.visible);
+    const plain = !inSide && !extra && cube.visible && !c.content.visible
+      && m.opacity === OPACITY_CLOSED && m.emissive.getHex() === 0 && m.color.getHex() === 0xffffff;
+    const bare = !inSide && !extra && !cube.visible;   // nothing but possibly a number
+    const num = bare && c.content.visible && spr;
+
+    __dummy.position.copy(c.group.position);
+    __dummy.scale.setScalar(plain ? 1 : 0);
+    __dummy.updateMatrix();
+    view.cubes.setMatrixAt(i, __dummy.matrix);
+    view.cubes.instanceMatrix.needsUpdate = true;
+
+    __dummy.scale.setScalar(num ? 1 : 0);
+    __dummy.updateMatrix();
+    view.numbers.setMatrixAt(i, __dummy.matrix);
+    view.numbers.instanceMatrix.needsUpdate = true;
+    if (num){
+      const [u,v] = view.atlas(spr.userData.text, spr.userData.color);
+      view.offsets.setXY(i, u, v);
+      view.offsets.needsUpdate = true;
+    }
+
+    const own = !plain && !bare;
+    if (own){ if (c.group.parent !== view.board) view.board.add(c.group); }
+    else if (c.group.parent) view.board.remove(c.group);
+    c.group.updateMatrixWorld(true);   // picking also works for cells that are not in the scene
+  }
+
+  function flushView(){
+    if (!view || !view.dirty.size) return false;
+    for (const c of view.dirty) syncCell(c);
+    view.dirty.clear();
+    return true;
+  }
+
+  // cells whose cube or number the current pick ray can hit
+  function cellsNearRay(){
+    if (!view) return cells;
+    const ray = raycaster.ray;
+    return cells.filter(c => ray.distanceSqToPoint(c.group.position) < 0.76);
+  }
+
   // ===== Orbit(우클릭 드래그 회전) + Pan(중클릭 드래그) =====
   const orbit = {
     target: new THREE.Vector3(0,0,0),
@@ -688,11 +820,29 @@ function updateCameraOrbit(){
     const mat=new THREE.SpriteMaterial({ map: tex, transparent:true });
     const spr=new THREE.Sprite(mat);
     spr.scale.set(0.68,0.68,0.68);
+    spr.userData.text = text;
+    spr.userData.color = color;
 
     numberSpriteCache.set(key, spr);
     return spr.clone();
   }
+  // Geometries and materials are shared by all cells (one set per cell ran out of memory on large boards).
+  const CUBE_GEO = new THREE.BoxGeometry(1,1,1);
+  const SPHERE_GEO = new THREE.SphereGeometry(0.17,16,16);
+  const POLE_GEO = new THREE.CylinderGeometry(0.03,0.03,0.75,10);
+  const sharedMats = new Map();
+  function sharedMat(key, make){
+    let m = sharedMats.get(key);
+    if (!m){ m = make(); sharedMats.set(key, m); }
+    return m;
+  }
+  const mineMat = (col) => sharedMat("mine"+col, () => new THREE.MeshStandardMaterial({color:col, roughness:0.35}));
+  const clothMat = (col) => sharedMat("cloth"+col, () => new THREE.MeshStandardMaterial({
+    color: new THREE.Color(col), side: THREE.DoubleSide, roughness: 0.35 }));
+
+  let questionSprite = null;
   function makeQuestionSprite(){
+    if (questionSprite) return questionSprite.clone();
     const canvas = document.createElement("canvas");
     canvas.width = 256; canvas.height = 256;
     const ctx = canvas.getContext("2d");
@@ -709,7 +859,8 @@ function updateCameraOrbit(){
     const spr = new THREE.Sprite(mat);
     spr.scale.set(0.7,0.7,0.7);
     spr.renderOrder = 99999999; 
-    return spr;
+    questionSprite = spr;
+    return spr.clone();
   }
 
   // ===== 지뢰 구 =====
@@ -743,43 +894,39 @@ function updateCameraOrbit(){
   }
 
   // ===== 깃발 / X표 =====
+  let flagGeo = null;
   function makeFlagMesh(triColor){
     const g = new THREE.Group();
-    const poleGeo = new THREE.CylinderGeometry(0.03,0.03,0.75,10);
-    const poleMat = new THREE.MeshStandardMaterial({ color:0x000000, roughness:0.5 });
-    const pole = new THREE.Mesh(poleGeo, poleMat);
+    const poleMat = sharedMat("pole", () => new THREE.MeshStandardMaterial({ color:0x000000, roughness:0.5 }));
+    const pole = new THREE.Mesh(POLE_GEO, poleMat);
     pole.position.set(0, -0.05, 0);
     g.add(pole);
 
-    const shape = new THREE.Shape();
-    shape.moveTo(0, 0.12);
-    shape.lineTo(0.35, 0.0);
-    shape.lineTo(0, -0.12);
-    shape.lineTo(0, 0.12);
-
-    const flagGeo = new THREE.ShapeGeometry(shape);
-    const flagMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(triColor),
-      side: THREE.DoubleSide,
-      roughness: 0.35
-    });
-    const flag = new THREE.Mesh(flagGeo, flagMat);
+    if (!flagGeo){
+      const shape = new THREE.Shape();
+      shape.moveTo(0, 0.12);
+      shape.lineTo(0.35, 0.0);
+      shape.lineTo(0, -0.12);
+      shape.lineTo(0, 0.12);
+      flagGeo = new THREE.ShapeGeometry(shape);
+    }
+    const flag = new THREE.Mesh(flagGeo, clothMat(triColor));
     flag.position.set(0.03, 0.18, 0.00); // XY(z=0) 평면
     g.add(flag);
 
     return g;
   }
 
+  let xGeos = null;
   function makeXMarkLines(){
-  const mat = new THREE.LineBasicMaterial({ color: DIE_COLOR_HIT }); // 기본(컬러)
-  const g1 = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-0.5, -0.5, 0), new THREE.Vector3( 0.5,  0.5, 0)]);
-  const g2 = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-0.5,  0.5, 0), new THREE.Vector3( 0.5, -0.5, 0)]);
+  const mat = sharedMat("x", () => new THREE.LineBasicMaterial({ color: DIE_COLOR_HIT })); // 기본(컬러)
+  if (!xGeos) xGeos = [
+    new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-0.5, -0.5, 0), new THREE.Vector3( 0.5,  0.5, 0)]),
+    new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-0.5,  0.5, 0), new THREE.Vector3( 0.5, -0.5, 0)]) ];
   const grp = new THREE.Group();
 
-  const l1 = new THREE.Line(g1, mat);
-  const l2 = new THREE.Line(g2, mat);
-  grp.add(l1);
-  grp.add(l2);
+  grp.add(new THREE.Line(xGeos[0], mat));
+  grp.add(new THREE.Line(xGeos[1], mat));
 
   // ✅ 나중에 색 바꾸기 위해 material을 보관
   grp.userData.xMat = mat;
@@ -824,6 +971,7 @@ let __assistCells = [];       // 현재 focused 주변 셀들(최대 27)
 const __AXIS_PICKABLES = [];  // 삼각뿔 피킹
 let axisGroup = null;
 function setLayerRecursive(obj, layer, enable){
+  if (obj.userData.cell) __touch(obj.userData.cell);
   obj.traverse((o)=>{
     if (!o.layers) return;
     if (enable) o.layers.enable(layer);
@@ -853,6 +1001,7 @@ function setChordHighlight(active, centerCell = null){
   setFocusedCell(chordCenterCell);
   if (c0.cube.visible && !c0.isOpen && isFlaglessForChord(c0)) {
     c0.cube.material.opacity = OPACITY_CHORD_HI; // 0.70
+    __touch(c0);
     chordHighlighted.add(c0);
   }
   const neigh = neighbors26(chordCenterCell);
@@ -862,6 +1011,7 @@ function setChordHighlight(active, centerCell = null){
     if(!isFlaglessForChord(n)) continue; // MARK_NONE or MARK_Q
 
     n.cube.material.opacity = OPACITY_CHORD_HI; // 0.70
+    __touch(n);
     chordHighlighted.add(n);
   }
 }
@@ -1004,14 +1154,14 @@ function inheritLayersFromCell(cell, obj){
 
       this.group = new THREE.Group();
       this.group.position.copy(worldPos);
+      this.group.userData.cell = this;
 
-      const cubeGeo=new THREE.BoxGeometry(1,1,1);
       const cubeMat=new THREE.MeshStandardMaterial({
         color:0xffffff, transparent:true, opacity:OPACITY_CLOSED,
         roughness:0.25, metalness:0.0, depthWrite:true,
         emissive:0x000000, emissiveIntensity:0.35
       });
-      this.cube = new THREE.Mesh(cubeGeo, cubeMat);
+      this.cube = new THREE.Mesh(CUBE_GEO, cubeMat);
       this.cube.userData.cell = this;
       this.group.add(this.cube);
 
@@ -1019,49 +1169,61 @@ function inheritLayersFromCell(cell, obj){
       this.content.visible = false;
       this.group.add(this.content);
 
-      // mines
-      this.mineGroup = new THREE.Group();
-      this.mineSpheres=[];
-      const sphereGeo=new THREE.SphereGeometry(0.17,16,16);
-      for(let i=0;i<6;i++){
-        const m=new THREE.Mesh(sphereGeo, new THREE.MeshStandardMaterial({color:0x000000, roughness:0.35}));
-        m.visible=false;
-        this.mineGroup.add(m);
-        this.mineSpheres.push(m);
-      }
-      this.mineGroup.visible=false;
-      this.content.add(this.mineGroup);
-
-      // flags (6 slots, positioned by FLAG_LAYOUT)
-      this.flagsGroup=new THREE.Group();
-      this.flagSlots=[];
-      for(let i=0;i<6;i++){
-        const slot=makeFlagMesh("#000000");
-        slot.visible=false;
-        this.flagsGroup.add(slot);
-        this.flagSlots.push(slot);
-        // ✅ slot 안의 실제 메쉬(폴/깃발천)를 피킹 대상으로 등록
-  slot.traverse((o)=>{
-    if (o && o.isMesh){
-      o.userData.cell = this;
-      o.userData.pickType = "flag";
-      __FLAG_PICKABLES.push(o);
-    }
-  });
-      }
-      this.group.add(this.flagsGroup);
-
-      this.qSprite = makeQuestionSprite();
-      this.qSprite.visible=false;
-      this.group.add(this.qSprite);
-
-      this.xMark = makeXMarkLines();
-      this.group.add(this.xMark);
+      // mines, flags, "?" and X are created the first time they are shown
+      this.mineGroup=null;
+      this.mineSpheres=null;
+      this.flagsGroup=null;
+      this.flagSlots=null;
+      this.qSprite=null;
+      this.xMark=null;
 
       this._numberSprite=null;
     }
 
+    _adopt(parent, obj){
+      obj.traverse((o)=>{ o.layers.mask = this.group.layers.mask; });
+      parent.add(obj);
+      return obj;
+    }
+    makeMines(n){
+      if (!this.mineGroup){
+        this.mineGroup = new THREE.Group();
+        this.mineSpheres=[];
+        this.mineGroup.visible=false;
+        this._adopt(this.content, this.mineGroup);
+      }
+      while (this.mineSpheres.length < n){
+        const m=new THREE.Mesh(SPHERE_GEO, mineMat(0x000000));
+        m.visible=false;
+        this._adopt(this.mineGroup, m);
+        this.mineSpheres.push(m);
+      }
+    }
+    // flags (6 slots, positioned by FLAG_LAYOUT)
+    makeFlags(n){
+      if (!this.flagSlots){
+        this.flagsGroup=new THREE.Group();
+        this.flagSlots=[];
+        this._adopt(this.group, this.flagsGroup);
+      }
+      while (this.flagSlots.length < n){
+        const slot=makeFlagMesh("#000000");
+        slot.visible=false;
+        this._adopt(this.flagsGroup, slot);
+        this.flagSlots.push(slot);
+        // ✅ slot 안의 실제 메쉬(폴/깃발천)를 피킹 대상으로 등록
+        slot.traverse((o)=>{
+          if (o && o.isMesh){
+            o.userData.cell = this;
+            o.userData.pickType = "flag";
+            __FLAG_PICKABLES.push(o);
+          }
+        });
+      }
+    }
+
     syncCubeOpacity(){
+      __touch(this);
       if(!this.cube.visible) return;
       // chord 하이라이트가 켜져있다면, “깃발없는”은 0.70 유지해야 함
       
@@ -1069,6 +1231,11 @@ function inheritLayersFromCell(cell, obj){
     }
 
     showX(on){
+  __touch(this);
+  if (!this.xMark){
+    if (!on) return;
+    this.xMark = this._adopt(this.group, makeXMarkLines());
+  }
   this.xMark.visible = !!on;
   if (on && this.xMark.userData.xMat){
     this.xMark.userData.xMat.color.setHex(xColorByRule());
@@ -1083,28 +1250,30 @@ function inheritLayersFromCell(cell, obj){
     }
 
     applyMarkVisual(){
-      for(const s of this.flagSlots) s.visible=false;
-      this.qSprite.visible=false;
+      if (this.flagSlots) for(const s of this.flagSlots) s.visible=false;
+      if (this.qSprite) this.qSprite.visible=false;
 
       if(this.markType===MARK_POS || this.markType===MARK_NEG){
         const count = Math.min(6, this.markCount);
         const layout = FLAG_LAYOUT[count] || FLAG_LAYOUT[1];
+        this.makeFlags(count);
         for(let i=0;i<count;i++){
           const [u,v]=layout[i];
           this.flagSlots[i].position.set(u*FLAG_DX, 0, v*FLAG_DZ);
           const tri=this.flagSlots[i].children[1];
           const col = flagColorByRule(this.markType, i);
 
-          tri.material.color.set(col);
+          tri.material = clothMat(col);
           this.flagSlots[i].visible=true;
         }
       } else if(this.markType===MARK_Q){
+        if (!this.qSprite) this.qSprite = this._adopt(this.group, makeQuestionSprite());
         this.qSprite.visible=true;
       }
 
       this.syncCubeOpacity();
-      updateScore();
-      sendCountersToParent();
+      __touch(this);
+      if (!__quietMarks) sendCountersToParent();
     }
 
     // ★ 우클릭 다운에서 즉시 적용
@@ -1185,6 +1354,7 @@ cycleFlagOnly(){
     // 눌림 피드백(좌클릭 down 동안)
     setPressed(on){
       if(!this.cube.visible) return;
+      __touch(this);
       if(on){
         this.cube.material.opacity = OPACITY_PRESSED;
       } else {
@@ -1198,13 +1368,14 @@ cycleFlagOnly(){
       const isNeg=v<0;
       const col=isNeg?0xffffff:0x000000;
 
-      for(let i=0;i<6;i++) this.mineSpheres[i].visible=false;
+      if(this.mineSpheres) for(const m of this.mineSpheres) m.visible=false;
       if(count<=0) return;
+      this.makeMines(count);
 
       const offsets=MINE_OFFSETS[count-1]||MINE_OFFSETS[0];
       for(let i=0;i<count;i++){
         const s=this.mineSpheres[i];
-        s.material.color.setHex(col);
+        s.material = mineMat(col);
         s.position.copy(offsets[i]||new THREE.Vector3(0,0,0));
         s.visible=true;
       }
@@ -1251,8 +1422,11 @@ if (isFlagged(this)){
       this.setMarkNone();
       this.showX(false);
 
+      __touch(this);
+
       // 지뢰면 게임오버
       if(this.mineValue!==0){
+        this.buildMinesVisual();
         this.mineGroup.visible=true;
         gameOver(this);
         return;
@@ -1285,6 +1459,7 @@ if (isFlagged(this)){
     }
 
     setHover(on){
+      __touch(this);
       if(!this.cube.visible) return;
       this.cube.material.emissive.setHex(on ? 0x334455 : 0x000000);
     }
@@ -1314,7 +1489,6 @@ if (isFlagged(this)){
     // 첫 클릭에서 지뢰 배치/adj 계산/비주얼 구축
     placeMinesAvoiding_ENHANCED(cell); 
     computeAdjValues();
-    for(const c of cells) c.buildMinesVisual();
     firstOpen=false;
     gameState="playing";
 
@@ -1341,6 +1515,7 @@ if (isFlagged(this)){
         // (이미 down에서 적용되므로 그대로 둠)
 
         setTimeout(()=>{
+          if(cells[idx(cell.x, cell.y, cell.z)] !== cell) return; // 그 사이 새 게임
           try{
             startGameAt(cell);
             cell._openInternal_afterStart();
@@ -1720,8 +1895,8 @@ function placeColorEnhanced3D(TOTAL, CAP, signNeg, forbidSet, allowedCoords, cap
   function expandTrueZerosFrom(start){
     const q=[start];
     const visited=new Set([idx(start.x,start.y,start.z)]);
-    while(q.length){
-      const cur=q.shift();
+    for(let head=0; head<q.length; head++){
+      const cur=q[head];
       for(const n of neighbors26(cur)){
         const id=idx(n.x,n.y,n.z);
         if(visited.has(id)) continue;
@@ -1732,6 +1907,7 @@ function placeColorEnhanced3D(TOTAL, CAP, signNeg, forbidSet, allowedCoords, cap
         if(n.mineValue!==0) continue;
         if(n.markType===MARK_Q) continue;
 
+        __touch(n);
         n.isOpen=true;
         openedCount++;
         n.cube.visible=false;
@@ -1765,7 +1941,9 @@ function placeColorEnhanced3D(TOTAL, CAP, signNeg, forbidSet, allowedCoords, cap
   
 
   
+let __quietMarks = false;
 function autoFlagAllMines(){
+  __quietMarks = true;
   for (const c of cells){
     if (c.mineValue > 0){
       c.markType = MARK_POS;
@@ -1777,6 +1955,8 @@ function autoFlagAllMines(){
       c.applyMarkVisual();
     }
   }
+  __quietMarks = false;
+  sendCountersToParent();
 }
 
 function gameOver(hitCell){
@@ -1827,22 +2007,7 @@ function checkWin(){
 
 
 function updateScore(){
-
-
-  // 실제 배치된 지뢰 “총 수”는 placedBlackMines / placedWhiteMines (숫자 합)
-  let posFlags = 0, negFlags = 0;
-  for (const c of cells){
-    if (c.markType === MARK_POS) posFlags += (c.markCount|0);
-    else if (c.markType === MARK_NEG) negFlags += (c.markCount|0);
-  }
-
-  const totalCells = SIZE.x * SIZE.y * SIZE.z;
-  let mineCells = 0;
-  for (const c of cells) if (c.mineValue !== 0) mineCells++;
-  const safeCells = totalCells - mineCells;
-
-
-      
+  // Counters are shown by the parent page (sendCountersToParent); there is nothing to draw here.
 }
 
   
@@ -1856,7 +2021,7 @@ function updateScore(){
 
   const targets=[];
   // ✅ assist면 현재 27셀 범위만 스프라이트 탐색(빠름)
-  const srcCells = (__PICK.source === "assist") ? __assistCells : cells;
+  const srcCells = (__PICK.source === "assist") ? __assistCells : cellsNearRay();
   for(const c of srcCells){
     if(c && c.isOpen && c._numberSprite) targets.push(c._numberSprite);
   }
@@ -2139,9 +2304,10 @@ function getPickCell(ev){
   raycaster.setFromCamera(mouseNDC, __PICK.camera || camera);
 
   // ✅ assist는 삼각뿔도 피킹 대상
+  const cubes = view ? cellsNearRay().map(c => c.cube) : cubeMeshes;
   const targets = (__PICK.source === "assist")
-    ? (__AXIS_PICKABLES.concat(__FLAG_PICKABLES, cubeMeshes))
-    : (__FLAG_PICKABLES.concat(cubeMeshes));
+    ? (__AXIS_PICKABLES.concat(__FLAG_PICKABLES, cubes))
+    : (__FLAG_PICKABLES.concat(cubes));
 
   const hits = raycaster.intersectObjects(targets, false);
   if(!hits.length) return null;
@@ -2287,6 +2453,7 @@ assistCamera.layers.enable(L_ASSIST_UI);
 
 axisGroup = createAxisPyramids();
 scene.add(axisGroup);
+raycaster.layers.enable(L_ASSIST_UI); // 삼각뿔은 layer 2 전용
     window.addEventListener("resize", onResize);
 
 renderer.domElement.addEventListener("pointermove", (ev)=>{ __setPickContext("main", renderer.domElement); onPointerMove(ev); });
@@ -2344,6 +2511,11 @@ __focusOutlineToken++; // 진행 중 타이머 무효화
   postToParent({ __mine3d:1, type:'timer', elapsed: 0 });
     const old=scene.getObjectByName("BOARD");
     if(old) scene.remove(old);
+    if (view){
+      for (const m of [view.cubes, view.numbers]){ m.material.map?.dispose(); m.material.dispose(); m.dispose(); }
+      view.numbers.geometry.dispose();
+      view = null;
+    }
 
     const oldGrid=scene.getObjectByName("GRID");
     if(oldGrid) scene.remove(oldGrid);
@@ -2360,6 +2532,7 @@ __focusOutlineToken++; // 진행 중 타이머 무효화
     scene.add(grid);
 
     cells=[]; cubeMeshes=[];
+    __FLAG_PICKABLES.length = 0; // 이전 판의 깃발 메쉬가 클릭을 가로채지 않도록
     firstOpen=true; gameState="ready";
     openedCount=0; hoverCell=null;
     placedBlackMines=0; placedWhiteMines=0;
@@ -2379,17 +2552,39 @@ setFace(0); // ✅ reset은 항상 normal
     const oz=-(SIZE.y-1)*SPACING*0.5; // rows -> Z
 
 
-    for(let z=0; z<SIZE.z; z++){
-      for(let y=0; y<SIZE.y; y++){
-        for(let x=0; x<SIZE.x; x++){
-          const pos=new THREE.Vector3(ox + x*SPACING,  oy + z*SPACING,   oz + y*SPACING   );
-          const c=new Cell(x,y,z,pos);
-          cells[idx(x,y,z)]=c;
-          board.add(c.group);
-          cubeMeshes.push(c.cube);
-        }
+    const total = SIZE.x*SIZE.y*SIZE.z;
+    const large = total > LARGE_CELLS;
+    if (large) view = createLargeView(total, board);
+    const list = cells;
+    const addCell = (i) => {
+      const x = i % SIZE.x, y = ((i / SIZE.x)|0) % SIZE.y, z = (i / (SIZE.x*SIZE.y))|0;
+      const pos=new THREE.Vector3(ox + x*SPACING,  oy + z*SPACING,   oz + y*SPACING   );
+      const c=new Cell(x,y,z,pos);
+      list[i]=c;
+      cubeMeshes.push(c.cube);
+      if (large) syncCell(c); else board.add(c.group);
+    };
+    // Large boards are built in slices so the page stays responsive. A new game replaces `cells`,
+    // which abandons the build in progress.
+    let next = 0;
+    const build = () => {
+      if (list !== cells) return;
+      const until = performance.now() + 40;
+      while (next < total && (!large || performance.now() < until)) addCell(next++);
+      if (next < total){ setTimeout(build, 0); return; }
+      if (large){
+        _is_generating = false;
+        showOverlay(false);
+        setFace(0);
       }
-    }
+    };
+    if (large){
+      _is_generating = true;
+      overlayEl.querySelector('.box').textContent = 'Generating…';
+      showOverlay(true);
+      setFace(2);
+      setTimeout(build, 30);
+    } else build();
 
     const span=Math.max(SIZE.x,SIZE.y,SIZE.z)*SPACING;
     orbit.target.set(0,0,0);
@@ -2407,9 +2602,23 @@ setFace(0); // ✅ reset은 항상 normal
     camera.aspect=innerWidth/innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(innerWidth, innerHeight);
+    if (view) view.drawn = "";   // resizing clears the canvas
   }
 let leftDownNumberCell = null;
   // ===== 입력 규칙(요청 반영) =====
+  // 좌+우 chord 시작: 버튼을 뗄 때 숫자 위면 실행
+  function armLRChord(center){
+    leftCanceledByChord = true;
+    rightDownCell = null;
+    rightStartXY = null;
+    if (!center) return;
+    __lastClickSource = __PICK.source;
+    lrChordActive = true;
+    lrChordCenter = center;
+    chordArmed = true;
+    chordKind = "lr";
+    setChordHighlight(true, center);
+  }
   function onPointerDown(ev){
     // 메인영역 밖(보조창 포함)에서 시작한 입력은 메인에 전달하지 않음
 if (!renderer) return;
@@ -2449,7 +2658,7 @@ __ptrStart.set(__PICK.source+"|"+ev.pointerId, true);
   TOUCH.startY = TOUCH.lastY = ev.clientY;
 
   TOUCH.downCell = dead ? null : getPickCell(ev);
-  if (TOUCH.downCell && !TOUCH.downCell.isOpen) {
+  if (TOUCH.downCell && !TOUCH.downCell.__axis && !TOUCH.downCell.isOpen) {
     __focusFromPress(TOUCH.downCell);  
     TOUCH.downCell.setPressed(true);
     TOUCH.pressedApplied = true;
@@ -2490,18 +2699,7 @@ if ((ev.button === 0 || ev.button === 1) && !(gameState === "over" || gameState 
   rightDownNumberCell = numCell;
 
   if (leftDown) {
-    leftCanceledByChord = true;
-
-    const center =
-      numCell || leftDownNumberCell || getPickCell(ev) || leftDownCell;
-
-    if (center) {
-      __lastClickSource = __PICK.source;  
-      lrChordActive = true;
-      lrChordCenter = center;
-      chordKind = "lr";
-      setChordHighlight(true, center);
-    }
+    armLRChord(numCell || leftDownNumberCell || getPickCell(ev) || leftDownCell);
     return; // LR chord일 땐 마킹/팬 로직 안 탐
   }
   // (B) ✅ 우클릭 단독: 드래그하면 pan, 클릭(짧게)하면 마킹
@@ -2539,6 +2737,11 @@ if (leftDownCell && leftDownCell.__axis){
   leftDownAxis = leftDownCell;
   leftDownCell = null;
   leftPressedApplied = false;
+  return;
+}
+// 우클릭을 누른 채 좌클릭 => LR chord
+if (rightDown) {
+  armLRChord(numCell || leftDownCell);
   return;
 }
 // (1) Shift+좌클릭 chord (중클릭과 동일)
@@ -2700,10 +2903,22 @@ if (cubeCell && !cubeCell.__axis) {
   }
 
   const now = performance.now();
+  const down = TOUCH.downCell;
+
+  // 보조창 삼각뿔 탭 => 포커스 이동
+  if (down && down.__axis) {
+    const up = getPickCell(ev);
+    if (up && up.__axis && up.dir === down.dir) moveFocusByAxis(down.dir.dx, down.dir.dy, down.dir.dz);
+    if (!(gameState === "over" || gameState === "win")) setFace(0);
+    resetTouchState();
+    return;
+  }
 
   if (gameState === "playing") {
     const numCell = getPickNumberCell(ev);
-    if (numCell) {
+    // 닫힌 큐브보다 뒤에 있는 숫자는 무시(큐브 탭 우선)
+    const camDist = (c) => __PICK.camera.position.distanceToSquared(c.group.position);
+    if (numCell && !(down && camDist(down) < camDist(numCell))) {
       const isDouble =
         lastTap.onNumber &&
         (now - lastTap.t) <= DOUBLE_TAP_MS &&
@@ -2743,7 +2958,7 @@ if (!__isInActiveArea(ev.clientX, ev.clientY)) {
 }
 
 // 정상 up이면 여기서부터 기존 로직 계속
-__ptrStart.delete(__PICK.source + "|" + ev.pointerId);
+if (!ev.buttons) __ptrStart.delete(__PICK.source + "|" + ev.pointerId);
 
   
 // ★ on_up 흐름: 생성 중이면 리셋 금지
@@ -2803,11 +3018,12 @@ __ptrStart.delete(__PICK.source + "|" + ev.pointerId);
 
   // ✅ LR chord 해제(기존 유지)
   if(!wasGenerating && chordArmed && chordKind==="lr"){
+    chordExecute(ev); // 먼저 뗀 버튼에서 실행
     setChordHighlight(false, null);
     chordArmed = false;
     chordKind = null;
     chordPointerId = null;
-    leftCanceledByChord = false;
+    leftCanceledByChord = leftDown; // 아직 눌린 좌버튼은 열기 금지
 
     // chord였으면 우클릭 클릭 마킹도 하지 않음
     rightDownCell = null;
@@ -2933,6 +3149,13 @@ if (__ptrStart.get(__PICK.source+"|"+ev.pointerId)) {
     __releaseAllInputs(ev.pointerId);
     return;
   }
+}
+
+// 다른 버튼을 누른 채 누르거나 떼면 pointerdown/up 대신 pointermove로 온다
+if (ev.pointerType === "mouse" && ev.button >= 0 && ev.button <= 2) {
+  if (ev.buttons & [1,4,2][ev.button]) onPointerDown(ev);
+  else onPointerUp(ev);
+  return;
 }
 
    if (IS_MOBILE && ev.pointerType === "touch") {
@@ -3119,6 +3342,17 @@ if (rightDown && !(chordArmed && chordKind==="lr")) {
   function animate(){
   requestAnimationFrame(animate);
 
+  if (view){
+    // a large board is expensive to draw: skip frames in which nothing changed
+    const changed = flushView();
+    const key = [camera.position.x, camera.position.y, camera.position.z, camera.up.x, camera.up.y, camera.up.z,
+      orbit.target.x, orbit.target.y, orbit.target.z, camera.aspect, renderer.domElement.width,
+      focusedCell ? idx(focusedCell.x, focusedCell.y, focusedCell.z) : -1, focusOutline.visible,
+      assistEl.clientWidth, assistEl.clientHeight].join();
+    if (!changed && key === view.drawn) return;
+    view.drawn = key;
+  }
+
   renderer.render(scene, camera);
 
   // ✅ assist render
@@ -3134,7 +3368,8 @@ if (rightDown && !(chordArmed && chordKind==="lr")) {
   }
   //=====중요!자동풀이====
   // 3D drop-in: same algorithm + same "first choice" policy as 2D (only +z dimension)
-function solveonestep3D(input) {
+// Reference implementation and fallback of solveonestep3D below. Mirror any change in mine3d-wasm-src/.
+function solveonestep3D_js(input) {
   const self = this || {};
 
   const W = (input && input.columns != null ? input.columns : (input && input.cols != null ? input.cols : (SIZE?.x ?? 0))) | 0;
@@ -3504,6 +3739,22 @@ function solveonestep3D(input) {
   return null;
 }
 
+// WebAssembly fast path (mine3d-engine.js): same result for the game's own board, JS for everything else
+let __m3dEngine; // undefined: not tried yet, null: unavailable
+function solveonestep3D(input) {
+  if (input == null && !(this && typeof this._enforceGACSigned === "function") && __m3dEngine !== null) {
+    try {
+      if (!__m3dEngine) __m3dEngine = window.Mine3DEngine.create(window.MINE3D_WASM_B64);
+      const r = __m3dEngine.solve(cells, SIZE.x | 0, SIZE.y | 0, SIZE.z | 0,
+        CONFIG.minesPerCell | 0, CONFIG.whiteMinesPerCell | 0, placedWhiteMines | 0);
+      if (r !== undefined) return r;
+    } catch (e) {
+      __m3dEngine = null;
+    }
+  }
+  return solveonestep3D_js.call(this, input);
+}
+
 // 원하면 전역으로 노출
 window.solveonestep3D = solveonestep3D;
 // ===============================
@@ -3611,6 +3862,8 @@ function __applyStep3D(step){
 function __mine3d_assist_once(mode){
   mode = mode || { cause:"hint", isFirstAuto:true };
 
+  if (_is_generating) return { ok:false, busy:true, gameState, step:null };
+
   // 죽음/승리면 종료
   if (gameState === "over" || gameState === "win"){
     return { ok:false, done:true, gameState, step:null };
@@ -3674,6 +3927,8 @@ function __mine3d_assist_once(mode){
     timer = setInterval(() => {
       if (!running || paused) return;
 
+      if (_is_generating) return;   // wait for the board
+
       // 1틱 1스텝
       const r = __mine3d_assist_once({ cause:'auto', isFirstAuto: firstAuto });
       firstAuto = false;
@@ -3688,10 +3943,17 @@ function __mine3d_assist_once(mode){
     }, 40);
   }
 
+  let hintWaiting = false;
   function hint(){
+    if (_is_generating){   // like the 2D game: give the hint when the board is ready
+      if (!hintWaiting){ hintWaiting = true; setTimeout(()=>{ hintWaiting = false; hint(); }, 100); }
+      return;
+    }
     const r = __mine3d_assist_once({ cause:'hint', isFirstAuto:true });
     if (r && r.ok && r.step){
       send({ type:'solverStep', step: r.step });
+    } else if (r && !r.done){
+      send({ type:'noHint' });   // e.g. nothing opened yet: the parent shows the same message as in 2D
     }
   }
 
@@ -3712,7 +3974,7 @@ function __mine3d_assist_once(mode){
     }
 
     // (옵션) 리셋 명령이 오면 자동풀이도 멈춤
-    if (m.type === 'reset'){
+    if (m.type === 'reset' || m.type === 'init'){
       stop();
       // 여기서 3D 보드 리셋 함수가 있으면 호출
       // resetBoard3D?.();
@@ -3736,6 +3998,8 @@ function __mine3d_assist_once(mode){
     ]);
 
     if (!allow.has(up)) return;
+    // Ctrl/Alt/Meta 조합(Alt+F4 등)은 브라우저에 맡긴다
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
 
     e.preventDefault();
 
@@ -3747,7 +4011,8 @@ function __mine3d_assist_once(mode){
       ctrlKey: e.ctrlKey,
       altKey: e.altKey,
       shiftKey: e.shiftKey,
-      metaKey: e.metaKey
+      metaKey: e.metaKey,
+      repeat: e.repeat
     }, '*');
   }, true);
 })();

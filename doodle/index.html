@@ -180,11 +180,15 @@ ul.menu { min-width: 150px; width: max-content; }
     mb.find('.menu').hide().attr('aria-hidden', 'true').attr('aria-expanded', 'false');
   }
   window.runMenu = function (fn) { closeMenus(); setTimeout(fn, 0); return false; };
-  window.closeDlg = function (id) { document.getElementById(id).style.display = 'none'; };
+  // keyboard focus belongs to the game frame (after a load, a menu command, a closed dialog); Space and the tool keys do nothing outside it
+  function focusGame() { try { document.getElementById('game').contentWindow.focus(); } catch (e) {} }
+  document.getElementById('game').addEventListener('load', focusGame);
+  window.closeDlg = function (id) { document.getElementById(id).style.display = 'none'; focusGame(); };
   window.openDlg = function (id) { document.getElementById(id).style.display = 'block'; };
   // the game frame is called directly; if the browser forbids that (file:// pages in Chrome are cross-origin) a message is sent instead
   window.callGame = function (name, arg) {
     var fr = document.getElementById('game'), r;
+    focusGame();
     try { var w = fr.contentWindow; if (typeof w[name] !== 'function') throw new Error('x'); r = w[name](arg); } catch (e) { try { fr.contentWindow.postMessage({ ngCmd: name, v: arg }, '*'); } catch (e2) {} return undefined; }
     return r;
   };
@@ -197,9 +201,10 @@ ul.menu { min-width: 150px; width: max-content; }
   window.undoStroke = function () { callGame('undoStroke'); };
   window.stepLevel = function (d) { callGame('stepLevel', d); };
   window.goFullscreen = function () { var el = document.getElementById('mainwin'); if (el.requestFullscreen) el.requestFullscreen(); };
+  window.addEventListener('keydown', function (e) { if (e.repeat && /^F[2-5]$/.test(e.key)) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);      // a held F key acts once
   document.addEventListener('keydown', function (e) {
     if (e.key === 'F2') { e.preventDefault(); window.newGame(); } else if (e.key === 'F3') { e.preventDefault(); window.toggleAuto(); } else if (e.key === 'F4') { e.preventDefault(); window.giveHint(); }
-    else if (e.key === 'PageUp' || e.key === '[') { e.preventDefault(); window.stepLevel(-1); } else if (e.key === 'PageDown' || e.key === ']') { e.preventDefault(); window.stepLevel(1); }
+    else if ((e.key === 'PageUp' || e.key === '[') && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); window.stepLevel(-1); } else if ((e.key === 'PageDown' || e.key === ']') && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); window.stepLevel(1); }
     else if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); window.undoStroke(); }
     else if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'r' || e.key === 'R')) { window.restartLevel(); }
   });
@@ -215,7 +220,7 @@ ul.menu { min-width: 150px; width: max-content; }
         if (!fd.__hooked) {
           fd.__hooked = 1;
           fd.addEventListener('pointerdown', closeMenus);
-          fd.addEventListener('keydown', function (e) { if (/^F[234]$/.test(e.key)) { e.preventDefault(); document.dispatchEvent(new KeyboardEvent('keydown', { key: e.key })); } });
+          fd.addEventListener('keydown', function (e) { if (/^F[234]$/.test(e.key)) { e.preventDefault(); if (!e.repeat) document.dispatchEvent(new KeyboardEvent('keydown', { key: e.key })); } });
         }
       } catch (e) {}
     }

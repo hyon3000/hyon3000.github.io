@@ -31,6 +31,8 @@
   C.onNew = function () { NGC.saveSize(C, '3d'); cutK = 0; lastWin = 0; syncCut(); };
   C.onWin = function () { cutK = 0; syncCut(); lastWin = performance.now(); };
   document.addEventListener('keydown', function (e) {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.target && /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName) && e.target.type !== 'range' && e.target.type !== 'checkbox') return;
     var k = e.key;
     if (k === 'q' || k === 'Q') setCut(cutK - 1); else if (k === 'e' || k === 'E') setCut(cutK + 1);
     else if (k === 'ArrowLeft') { yaw -= 0.12; schedule(); } else if (k === 'ArrowRight') { yaw += 0.12; schedule(); }
@@ -222,11 +224,11 @@
     if (e.type === 'pointercancel' || d.moved || d.long || d.cell < 0) return;
     var now = performance.now();
     if (lastTap && lastTap.cell === d.cell && now - lastTap.t < 330 && !d.alt) { // double tap = the other mark
-      C.undo(); // take back the first tap of the double tap
+      if (C.undoS[C.undoS.length - 1] === lastTap.s) C.undo(); // take back the first tap, if it is still the last change
       C.begin(); C.set(d.cell, C.mode === 1 ? 2 : 1); C.end(); lastTap = null; return;
     }
     tapAction(d.cell, d.alt);
-    lastTap = d.alt ? null : { cell: d.cell, t: now };
+    lastTap = d.alt ? null : { cell: d.cell, t: now, s: C.undoS[C.undoS.length - 1] };
   }
   cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
 

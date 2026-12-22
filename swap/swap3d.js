@@ -1,5 +1,5 @@
 // Swap Puzzle 3D - a 5x5x5 cube of gems, software Canvas2D projection with painter's algorithm (like the other 3D games).
-// Logic (core.js): gravity pulls along -y, matches are lines of 3+ along any of the 3 axes, the WHOLE cube takes part in matching / falling / refilling.
+// Logic (core.js): gravity pulls along -y, matches are connected groups of 3+ same-colour gems (6 face neighbours, any shape), the WHOLE cube takes part in matching / falling / refilling.
 // Touch: only the gems on the outer shell (4 side faces + top) can be swapped, and only on the faces that face the viewer right now; inner gems are drawn small and faint.
 // Rotate the view by dragging on empty space (or right mouse drag / arrow keys / Q E) to reach the other faces.  Hint / auto play only use shell swaps and turn the cube to show them.
 (function () {
@@ -116,40 +116,48 @@
   function doSwap(a, b) { S.sel = -1; G.setAuto(false); return G.trySwap(a, b); }
   canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
   canvas.addEventListener('pointerdown', function (e) {
+    window.focus();
     try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
-    if (G.mode === 'start') { G.newGame(); S.tYaw = null; return; }
-    if (G.mode === 'over') { if (performance.now() - (S.overAt || 0) > 500) G.newGame(); return; }
+    if (G.mode === 'start') { G.userNewGame(); S.tYaw = null; return; }
+    if (G.mode === 'over') { if (performance.now() - (S.overAt || 0) > 500) G.userNewGame(); return; }
     if (G.auto) G.setAuto(false);
     G.plan = null; G.pendingHint = false; S.tYaw = null;
     const p = pos(e);
     S.touch = touchableWith(faceVis(S.yaw, S.pitch));
-    if (e.pointerType === 'mouse' && e.button === 2) { S.drag = { x: p.x, y: p.y, yaw: S.yaw, pitch: S.pitch }; return; }
+    if (e.pointerType === 'mouse' && e.button === 2) { S.drag = { x: p.x, y: p.y, yaw: S.yaw, pitch: S.pitch, id: e.pointerId }; return; }
     const c = gemAt(p);
-    if (c >= 0) S.down = { c: c, x: p.x, y: p.y, done: false };
-    else { S.down = null; S.drag = { x: p.x, y: p.y, yaw: S.yaw, pitch: S.pitch }; }
+    if (c >= 0 && e.pointerType === 'mouse' && e.button !== 0) return;      // middle click on a gem: no selecting or swapping
+    if (c >= 0) { S.down = { c: c, x: p.x, y: p.y, done: false, id: e.pointerId }; S.drag = null; }
+    else { S.down = null; S.drag = { x: p.x, y: p.y, yaw: S.yaw, pitch: S.pitch, id: e.pointerId }; }
   });
+  canvas.addEventListener('pointercancel', function (e) { if (S.down && S.down.id === e.pointerId) S.down = null; if (S.drag && S.drag.id === e.pointerId) S.drag = null; });
   canvas.addEventListener('pointermove', function (e) {
     const p = pos(e), d = S.down;
-    if (d && !d.done && G.mode === 'play') {
+    if (!e.buttons) { S.down = null; S.drag = null; return; }      // no button held: a stale press or drag (lost pointerup) ends here
+    if (d && !d.done && d.id === e.pointerId && G.mode === 'play') {
       const dx = p.x - d.x, dy = p.y - d.y;
       if (Math.hypot(dx, dy) < S.sc * 0.35) return;
       d.done = true;
       const j = neighbourToward(d.c, dx, dy);
-      if (j >= 0) doSwap(d.c, j); else { S.down = null; S.drag = { x: d.x, y: d.y, yaw: S.yaw, pitch: S.pitch }; }
+      if (j >= 0) doSwap(d.c, j); else { S.down = null; S.drag = { x: d.x, y: d.y, yaw: S.yaw, pitch: S.pitch, id: d.id }; }
     }
     const g = S.drag;
-    if (g && G.mode === 'play') { S.yaw = g.yaw - (p.x - g.x) / S.cw * 3.4; S.pitch = Math.max(0.25, Math.min(1.35, g.pitch + (p.y - g.y) / S.ch * 2.4)); }
+    if (g && g.id === e.pointerId && G.mode === 'play') { S.yaw = g.yaw - (p.x - g.x) / S.cw * 3.4; S.pitch = Math.max(0.25, Math.min(1.35, g.pitch + (p.y - g.y) / S.ch * 2.4)); }
   });
-  window.addEventListener('pointerup', function () {
-    const d = S.down; S.down = null; S.drag = null; if (!d || d.done || G.mode !== 'play' || G.busy()) return;
+  window.addEventListener('pointerup', function (e) {
+    const d = S.down, g = S.drag;
+    if (g && g.id === e.pointerId) S.drag = null;
+    if (!d || d.id !== e.pointerId) return; S.down = null; if (d.done || G.mode !== 'play' || G.busy()) return;
     const c = d.c;
     if (S.sel < 0) S.sel = c; else if (S.sel === c) S.sel = -1; else if (G.adjacent(S.sel, c) && S.touch[S.sel]) doSwap(S.sel, c); else S.sel = c;
   });
+  window.addEventListener('blur', function () { S.held = { l: 0, r: 0, u: 0, d: 0 }; });     // focus left the frame: the keyup will not arrive
   window.addEventListener('keydown', function (e) {
     const k = e.key;
+    if (e.ctrlKey || e.altKey || e.metaKey) return;      // browser / OS shortcuts (Ctrl+E, Alt+Left ...) are not rotations
     if (k === 'ArrowLeft') { S.held.l = 1; e.preventDefault(); } else if (k === 'ArrowRight') { S.held.r = 1; e.preventDefault(); } else if (k === 'ArrowUp') { S.held.u = 1; e.preventDefault(); } else if (k === 'ArrowDown') { S.held.d = 1; e.preventDefault(); }
     else if (k === 'q' || k === 'Q') S.yaw += 0.15; else if (k === 'e' || k === 'E') S.yaw -= 0.15;
-    else if ((k === ' ' || k === 'Enter') && G.mode !== 'play') { e.preventDefault(); G.newGame(); }
+    else if ((k === ' ' || k === 'Enter') && G.mode !== 'play') { e.preventDefault(); G.userNewGame(); }
   });
   window.addEventListener('keyup', function (e) { const k = e.key; if (k === 'ArrowLeft') S.held.l = 0; if (k === 'ArrowRight') S.held.r = 0; if (k === 'ArrowUp') S.held.u = 0; if (k === 'ArrowDown') S.held.d = 0; });
 

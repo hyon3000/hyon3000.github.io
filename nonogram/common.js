@@ -120,7 +120,7 @@
     C.win = function () {
       C.won = true; C.elapsed = C.curTime(); C.running = false; C.winAt = performance.now(); C.stopAuto(); C.hl = null;
       var msg = t('win') + ' ' + fmtTime(C.elapsed), best = C.getBest();
-      if (!best || C.elapsed < best) { store(C.bestKey(), String(Math.round(C.elapsed))); msg += '  ' + t('newbest'); }
+      if (!C.cheated && (!best || C.elapsed < best)) { store(C.bestKey(), String(Math.round(C.elapsed))); msg += '  ' + t('newbest'); }
       C.updateBest(); C.status(msg, 'win'); C.onWin();
     };
     function apply(list, key) {
@@ -181,7 +181,7 @@
       return { kind: 'step', cells: chs.map(function (c) { return c[0]; }), li: step.li, type: step.type, msg: msg };
     };
     C.giveHint = function () {
-      if (C.won) return;
+      if (C.won || C.stroke) return;
       C.step('hint');
     };
     C.stopAuto = function () { clearTimeout(autoTimer); autoTimer = 0; if (C.auto) { C.auto = false; C.reportAuto(); } };
@@ -196,6 +196,7 @@
         autoTimer = 0;
         if (!C.auto) return;
         if (C.won) { C.stopAuto(); return; }
+        if (C.stroke) { autoTimer = setTimeout(tick, 60); return; } // a drag is in progress: its undo entry must not be split
         var r = C.step('auto');
         if (!r) { C.stopAuto(); return; }
         if (C.won) { C.stopAuto(); return; }
@@ -249,6 +250,7 @@
       if (bad) { $('cdMsg').textContent = t('range').replace('%A', 2).replace('%B', C.maxDim); return; }
       dlg.style.display = 'none'; C.newGame(vals);
     };
+    window.addEventListener('keydown', function (e) { if (e.repeat && /^F[2-5]$/.test(e.key)) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);      // a held F key acts once
     dlg.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); $('cdOk').click(); } else if (e.key === 'Escape') { e.preventDefault(); closeDlg(); } });
     window.openCustom = function () { C.openCustom(); };
     function sizeLabel(d) { return d.join('\u00d7'); }
@@ -268,7 +270,7 @@
       var k = e.key;
       if ((e.ctrlKey || e.metaKey) && (k === 'z' || k === 'Z')) { e.preventDefault(); if (e.shiftKey) C.redo(); else C.undo(); return; }
       if ((e.ctrlKey || e.metaKey) && (k === 'y' || k === 'Y')) { e.preventDefault(); C.redo(); return; }
-      if (k === 'x' || k === 'X') { C.setMode(C.mode === 1 ? 2 : 1); return; }
+      if ((k === 'x' || k === 'X') && !e.ctrlKey && !e.metaKey && !e.altKey) { if (!e.repeat) C.setMode(C.mode === 1 ? 2 : 1); return; }
       // the shell forwards F2..F4 itself (handling them here too would toggle twice)
       var embedded = false; try { embedded = window.parent !== window && !!window.parent.markAuto; } catch (er) {}
       if (embedded) return;

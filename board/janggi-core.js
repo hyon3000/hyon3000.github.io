@@ -259,5 +259,6 @@
   PP.evalStm = function () { return this.turn === CHO ? this.score : -this.score; };
 
   root.Janggi = { CHO: CHO, HAN: HAN, PASS: PASS, CLOCK_LIMIT: CLOCK_LIMIT, FORMS: FORMS, BASE: BASE, Position: Position, attacked: attacked,
+    tables: { rays: RAYS, rayVert: RAYV, padj: PADJ, horse: HORSE, ele: ELE, sold: SOLD, hatt: HATT, eatt: EATT, patt: PATT, vals: VALS, zh1: ZH1, zh2: ZH2, zt: [ZT1, ZT2] },   // read by the WASM search
     from: function (m) { return m & 127; }, to: function (m) { return m >> 7; }, mk: function (f, t) { return f | t << 7; } };
 })(typeof self !== 'undefined' ? self : this);

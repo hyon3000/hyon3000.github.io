@@ -191,10 +191,17 @@ ul.menu { min-width: 150px; width: max-content; }
   window.closeDlg = function (id) { document.getElementById(id).style.display = 'none'; };
   window.openDlg = function (id) { document.getElementById(id).style.display = 'block'; };
   window.toggleAuto = function () { var on = call('toggleAuto'); markAuto(!!on); };      // computer opponent (open-source engine) on / off
+  window.markAuto = markAuto;                                                              // the game's own Auto button reports here
   function markAuto(on) { var a = document.querySelector('.menu-autosolve .mi-label'); if (a) a.textContent = (on ? '✓ ' : '\u3000') + a.textContent.replace(/^[✓\u2713]\s*/, '').replace(/^\u3000/, ''); }
   document.addEventListener('keydown', function (e) {
+    if (e.ctrlKey || e.altKey || e.metaKey) return;      // (Ctrl+F5 reload, Ctrl+F4 / Alt+F4 close stay with the browser)
+    if (e.repeat && /^F[2-5]$/.test(e.key)) { e.preventDefault(); return; }      // a held key acts once
     if (e.key === 'F2') { e.preventDefault(); call('newGame'); } else if (e.key === 'F3') { e.preventDefault(); window.toggleAuto(); } else if (e.key === 'F4') { e.preventDefault(); call('hint'); } else if (e.key === 'F5') { e.preventDefault(); call('startOnline'); }
   });
+  // the game's own Auto button (and an engine failure) changes auto play too: take the menu check mark from that button (chess: #bAuto 'on', the others: #bAutoPlay 'pri')
+  function syncAuto() {
+    try { var d = gw().document, b = d.getElementById('bAutoPlay') || d.getElementById('bAuto'); if (b) markAuto(b.classList.contains('pri') || b.classList.contains('on')); } catch (e) {}
+  }
   window.goFullscreen = function () { var el = document.getElementById('mainwin'); if (el.requestFullscreen) el.requestFullscreen(); };
   $(function () {
     if ($('.menu-bar').length) $('.menu-bar').menubar();
@@ -206,10 +213,10 @@ ul.menu { min-width: 150px; width: max-content; }
       try {
         var fd = document.getElementById('game').contentWindow.document; if (!fd || fd.__hooked) return; fd.__hooked = 1;
         fd.addEventListener('pointerdown', closeMenus);
-        fd.addEventListener('keydown', function (e) { if (/^F[2345]$/.test(e.key)) { e.preventDefault(); document.dispatchEvent(new KeyboardEvent('keydown', { key: e.key })); } });
+        fd.addEventListener('keydown', function (e) { if (/^F[2345]$/.test(e.key) && !e.ctrlKey && !e.altKey && !e.metaKey) { e.preventDefault(); document.dispatchEvent(new KeyboardEvent('keydown', { key: e.key, repeat: e.repeat })); } });
       } catch (e) {}
     }
-    document.getElementById('game').addEventListener('load', hookFrame); hookFrame(); setInterval(hookFrame, 400);
+    document.getElementById('game').addEventListener('load', hookFrame); hookFrame(); setInterval(function () { hookFrame(); syncAuto(); }, 400);
     ['chess', 'go', 'omok', 'janggi'].forEach(function (k) {
       var li = document.querySelector('.th' + k); if (!li) return;
       if (THEMES.indexOf(k) < 0) { li.style.display = 'none'; return; }

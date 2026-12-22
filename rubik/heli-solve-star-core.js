@@ -275,9 +275,22 @@
     return out;
   }
   // (poseSig rounds at a scale that keeps dyadic values such as 0.375 away from the rounding boundary)
+  // the hash and the length of the text "R0,...,R8,T0,T1,T2,;" of every piece (each number rounded at 97.3).  The text is never built (a big plan asks thousands of times): h = h * 31 + c over a
+  // piece of text is h * 31^length + the hash of the piece, both kept in a table for the usual numbers.
+  const LIM = 512, MULT = new Int32Array(2 * LIM + 1), ADD = new Int32Array(2 * LIM + 1), LEN = new Uint8Array(2 * LIM + 1);
+  for (let v = -LIM; v <= LIM; v++) { const t = v + ','; let m = 1, a = 0; for (let i = 0; i < t.length; i++) { m = Math.imul(m, 31); a = (Math.imul(a, 31) + t.charCodeAt(i)) | 0; } MULT[v + LIM] = m; ADD[v + LIM] = a; LEN[v + LIM] = t.length; }
   function poseSig(S) {
-    let s = ''; for (const pc of S.pieces) { for (let i = 0; i < 9; i++) s += Math.round(pc.R[i] * 97.3) + ','; for (let i = 0; i < 3; i++) s += Math.round(pc.T[i] * 97.3) + ','; s += ';'; }
-    let h = 0; for (let i = 0; i < s.length; i++) h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0; return h + ':' + s.length;
+    let h = 0, len = 0; const ps = S.pieces;
+    for (let p = 0; p < ps.length; p++) {
+      const R = ps[p].R, T = ps[p].T;
+      for (let i = 0; i < 12; i++) {
+        const v = Math.round((i < 9 ? R[i] : T[i - 9]) * 97.3);
+        if (v >= -LIM && v <= LIM) { const k = v + LIM; h = (Math.imul(h, MULT[k]) + ADD[k]) | 0; len += LEN[k]; }
+        else { const t = v + ','; for (let j = 0; j < t.length; j++) h = (Math.imul(h, 31) + t.charCodeAt(j)) | 0; len += t.length; }
+      }
+      h = (Math.imul(h, 31) + 59) | 0; len++;
+    }
+    return h + ':' + len;
   }
   function loadState(shape, n, st) {
     const S = H.create(n, shape);
