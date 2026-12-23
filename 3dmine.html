@@ -62,8 +62,9 @@ canvas { touch-action: none; }
 
   </style>
   <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
-  <script src="mine3d-wasm.js"></script>
-  <script src="mine3d-engine.js"></script>
+  <script src="mine-wasm.js?v=4"></script>
+  <script src="mine-engine.js?v=4"></script>
+  <script src="mine.js?v=6"></script>
 </head>
 <body>
   <div id="loading-overlay"><div class="box">Generating…</div></div>
@@ -126,6 +127,7 @@ function stopParentTimer(finalSend=true){
 
     whiteMinesPerCell: getIntParam(sp, "whiteminespercell", 0),
     whiteMinesTotal: getIntParam(sp, "whitemines", 0),
+    aiLevel: getIntParam(sp, "ai", 2),            // 2: no guessing needed, 0: guessing allowed
 
     useMark: getBoolParam(sp, "usemark", true),
     useColor: getBoolParam(sp, "usecolor", true), // 기본 true
@@ -305,8 +307,9 @@ function normalizeInitPayload(p){
 
   const minesTotal     = Math.max(0, (p?.mines|0));
   const whiteMinesTotal= Math.max(0, (p?.whitemines|0));
+  const aiLevel = (p?.ai === 0) ? 0 : 2;
 
-  return { cols, rows, depth, minesPerCell, minesTotal, whiteMinesPerCell, whiteMinesTotal };
+  return { cols, rows, depth, minesPerCell, minesTotal, whiteMinesPerCell, whiteMinesTotal, aiLevel };
 }
 
 function applyInitFromParent(payload){
@@ -322,6 +325,7 @@ function applyInitFromParent(payload){
 
   CONFIG.whiteMinesPerCell = n.whiteMinesPerCell;
   CONFIG.whiteMinesTotal   = n.whiteMinesTotal;
+  CONFIG.aiLevel           = n.aiLevel;
 
   // SIZE 갱신
   SIZE.x = CONFIG.cols;
@@ -1474,9 +1478,14 @@ if (isFlagged(this)){
     return firstOpen && (totalCells > 20000 || totalMines > 5000);
   }
 
+  let __slowTimer = null;
   function showOverlay(on){
     if(!overlayEl) return;
+    clearTimeout(__slowTimer);
     if(on){
+      const box = overlayEl.querySelector('.box');
+      box.textContent = 'Generating…';
+      __slowTimer = setTimeout(()=>{ box.textContent = Minefield.slowNote(); }, 5000);
       overlayEl.style.display = "flex";
       overlayEl.classList.add("delayed-show");
     } else {
@@ -1485,10 +1494,21 @@ if (isFlagged(this)){
     }
   }
 
+  // Mines, numbers and logic come from mine.js, as in the 2D game: there the board is 2D, with the layers one below the
+  // other, and cell (x, y, z) is (x, y + z*SIZE.y).
+  const field = new Minefield(null);
   function startGameAt(cell){
-    // 첫 클릭에서 지뢰 배치/adj 계산/비주얼 구축
-    placeMinesAvoiding_ENHANCED(cell); 
-    computeAdjValues();
+    // 첫 클릭에서 놓인 지뢰(field.start_layers)를 가져온다
+    placedBlackMines = placedWhiteMines = 0;
+    for (const c of cells){
+      const y = c.y + c.z*SIZE.y;
+      c.mineValue = field.mines[c.x][y];       // 0 / +k / -k
+      c.adjValue = field.near_mines[c.x][y];   // sum / 0 / 1000: 0 although there are mines
+      if (c.mineValue > 0) placedBlackMines += c.mineValue; else placedWhiteMines -= c.mineValue;
+    }
+    // 다 들어가지 못했으면 표시도 놓인 수에 맞춘다
+    CONFIG.minesTotal = placedBlackMines;
+    CONFIG.whiteMinesTotal = placedWhiteMines;
     firstOpen=false;
     gameState="playing";
 
@@ -1506,17 +1526,21 @@ if (isFlagged(this)){
 
     if(gameState==="ready"){
       setFace(2); // ✅ 추가: generating/thinking
+      const inGame = ()=> cells[idx(cell.x, cell.y, cell.z)] === cell;      // 아니면 그 사이 새 게임
+      const place = ()=> field.start_layers(cell.x, cell.y + cell.z*SIZE.y);
       // 첫 클릭: 무거우면 비동기 분기
-      if(shouldAsyncGenerate()){
+      const waiting = shouldAsyncGenerate() ? new Promise((next)=> setTimeout(next, 50)).then(()=> inGame() && place()) : place();
+      if(waiting){
         _is_generating = true;         // ★ on_up 방어
         showOverlay(true);
 
         // 눌린 상태 유지(pressed/chord 시각 피드백 유지)
         // (이미 down에서 적용되므로 그대로 둠)
 
-        setTimeout(()=>{
-          if(cells[idx(cell.x, cell.y, cell.z)] !== cell) return; // 그 사이 새 게임
+        const open = (error)=>{
+          if(!inGame()) return;
           try{
+            if(error) throw error;
             startGameAt(cell);
             cell._openInternal_afterStart();
             if(oldState !== gameState) { /* 상태변화 */ }
@@ -1534,7 +1558,8 @@ if (isFlagged(this)){
             // pressed/chord 해제
             clearPressedAndChord();
           }
-        }, 50);
+        };
+        waiting.then(()=> open(), open);
         return;
       }
 
@@ -1550,348 +1575,6 @@ if (isFlagged(this)){
   }
 
   // ===== 인접값/확장/승패/게임오버 =====
-  // ==============================
-// 3D Mines placement (2D-algo port)
-// random(cluster & prefer max) -> linear sweep -> forced redistribution
-// + "first-click expand if possible"
-// ==============================
-function placeMinesAvoiding_ENHANCED(firstCell){
-  // 0) 초기화
-  for (const c of cells) c.mineValue = 0;
-  placedBlackMines = 0;
-  placedWhiteMines = 0;
-
-  const capB = (CONFIG.minesPerCell|0);
-  const capW = (CONFIG.whiteMinesPerCell|0);
-
-  // cap==0이면 그 색의 total은 0으로 취급(요청이 와도 불가능)
-  let totalB = (capB > 0) ? (CONFIG.minesTotal|0) : 0;
-  let totalW = (capW > 0) ? (CONFIG.whiteMinesTotal|0) : 0;
-
-  // ---- forbid set: (A) expand 모드(클릭칸+26이웃) vs (B) 클릭칸만 ----
-  const forbidExpand = buildForbidSet3D(firstCell, /*includeNeighbors=*/true);
-  const forbidCenter = buildForbidSet3D(firstCell, /*includeNeighbors=*/false);
-
-  // “가능하면 확장 유지”
-  let forbid = null;
-
-  if (isFeasibleWithForbid3D(forbidExpand, totalB, totalW, capB, capW)) {
-    forbid = forbidExpand; // ✅ 첫클릭 확장 보장
-  } else if (isFeasibleWithForbid3D(forbidCenter, totalB, totalW, capB, capW)) {
-    forbid = forbidCenter; // ✅ 클릭칸만 안전(확장은 포기)
-  } else {
-    // 여기까지 오면 "클릭칸을 비우고도" 총량이 물리적으로 불가능
-    // -> (a) 그래도 클릭칸은 안전 유지, (b) 가능한 최대치로 clamp해서 "총량=실제배치" 일치시키기
-    forbid = forbidCenter;
-
-    const avail = (SIZE.x*SIZE.y*SIZE.z) - forbid.size;
-
-    const maxB = Math.max(0, Math.min(totalB, avail * Math.max(0, capB)));
-    const maxW = Math.max(0, Math.min(totalW, avail * Math.max(0, capW)));
-
-    // cell-count 제약(혼합 금지): ceil(B/capB)+ceil(W/capW) <= avail
-    // 단순하게 W를 줄여 맞추고, 그래도 안되면 B도 줄임
-    let b = maxB, w = maxW;
-    const needCells = (bb, ww) =>
-      (bb>0 ? Math.ceil(bb/Math.max(1,capB)) : 0) + (ww>0 ? Math.ceil(ww/Math.max(1,capW)) : 0);
-
-    while (needCells(b,w) > avail && w > 0) w--;
-    while (needCells(b,w) > avail && b > 0) b--;
-
-    if (b !== totalB || w !== totalW) {
-      console.warn("[3DMINE] requested mines exceed capacity; clamped:", { reqB: totalB, reqW: totalW, b, w });
-      totalB = b; totalW = w;
-      // 내부/표시 일관성 위해 CONFIG도 맞춰둠(부모가 init 다시 보내면 그때 갱신됨)
-      CONFIG.minesTotal = totalB;
-      CONFIG.whiteMinesTotal = totalW;
-    }
-  }
-
-  const allowed = buildAllowedCoords3D(forbid); // [[x,y,z], ...] (z,y,x 순회)
-
-  // ---- 배치 순서: 검은 -> 흰 (2D와 동일) ----
-  placedBlackMines = placeColorEnhanced3D(totalB, capB, /*signNeg=*/false, forbid, allowed, capB, capW);
-  placedWhiteMines = placeColorEnhanced3D(totalW, capW, /*signNeg=*/true,  forbid, allowed, capB, capW);
-
-  // 혹시라도(버그/경계) 덜 채워졌으면 CONFIG를 실제와 일치시켜 "항상 맞게" 만듦
-  if (placedBlackMines !== totalB) {
-    console.warn("[3DMINE] black mismatch; fixing CONFIG to placed", { totalB, placedBlackMines });
-    CONFIG.minesTotal = placedBlackMines;
-  }
-  if (placedWhiteMines !== totalW) {
-    console.warn("[3DMINE] white mismatch; fixing CONFIG to placed", { totalW, placedWhiteMines });
-    CONFIG.whiteMinesTotal = placedWhiteMines;
-  }
-}
-
-// ---------- forbid / feasibility ----------
-function buildForbidSet3D(firstCell, includeNeighbors){
-  const s = new Set();
-  s.add(idx(firstCell.x, firstCell.y, firstCell.z));
-  if (includeNeighbors){
-    for (const n of neighbors26(firstCell)) s.add(idx(n.x, n.y, n.z));
-  }
-  return s;
-}
-
-// 혼합 금지 + cap 제약이 있는 "필요 칸 수" 기반 feasibility(2D에서 쓰는 핵심 조건)
-function isFeasibleWithForbid3D(forbidSet, totalB, totalW, capB, capW){
-  const totalCells = SIZE.x*SIZE.y*SIZE.z;
-  const avail = totalCells - forbidSet.size;
-
-  if (totalB < 0 || totalW < 0) return false;
-
-  // cap==0인데 total>0이면 불가
-  if (capB <= 0 && totalB > 0) return false;
-  if (capW <= 0 && totalW > 0) return false;
-
-  if (totalB > avail * Math.max(0, capB)) return false;
-  if (totalW > avail * Math.max(0, capW)) return false;
-
-  const needB = (totalB>0) ? Math.ceil(totalB/Math.max(1,capB)) : 0;
-  const needW = (totalW>0) ? Math.ceil(totalW/Math.max(1,capW)) : 0;
-
-  // 혼합 금지이므로 필요한 “칸 수”가 avail을 넘으면 불가
-  if (needB + needW > avail) return false;
-
-  return true;
-}
-
-function buildAllowedCoords3D(forbidSet){
-  const out = [];
-  for (let z=0; z<SIZE.z; z++){
-    for (let y=0; y<SIZE.y; y++){
-      for (let x=0; x<SIZE.x; x++){
-        const id = idx(x,y,z);
-        if (forbidSet.has(id)) continue;
-        out.push([x,y,z]);
-      }
-    }
-  }
-  return out;
-}
-
-// ---------- placement helpers (2D port) ----------
-function placeColorEnhanced3D(TOTAL, CAP, signNeg, forbidSet, allowedCoords, capB, capW){
-  if (TOTAL <= 0 || CAP <= 0) return 0;
-
-  const oppNeg = !signNeg;
-  const signCap = (neg) => (neg ? capW : capB);
-
-  const canAdd = (x,y,z, neg) => {
-    const c = cells[idx(x,y,z)];
-    const v = c.mineValue|0;
-    if (neg){
-      if (v > 0) return false;            // 혼합 금지
-      return Math.abs(v) < CAP;
-    } else {
-      if (v < 0) return false;
-      return Math.abs(v) < CAP;
-    }
-  };
-
-  const addOne = (x,y,z, neg) => {
-    const c = cells[idx(x,y,z)];
-    c.mineValue = (c.mineValue|0) + (neg ? -1 : +1);
-  };
-
-  const hasNeighborMineSameColorOnly = (x,y,z, neg) => {
-    const c = cells[idx(x,y,z)];
-    const wantSign = neg ? -1 : +1;
-    let hasSame = false;
-    for (const n of neighbors26(c)){
-      const v = (n.mineValue|0);
-      if (v === 0) continue;
-      const s = (v > 0) ? +1 : -1;
-      if (s !== wantSign) return false;  // 다른 색 있으면 false
-      hasSame = true;
-    }
-    return hasSame;
-  };
-
-  let created = 0;
-
-  // ===== 1) 랜덤 뿌리기(클러스터 + "가능하면 n_max") =====
-  let n2 = allowedCoords.length * 220 / 480;               // 2D 원본 그대로
-  const randStallLimit = Math.max(2000, Math.floor(allowedCoords.length * 8));
-  let stall = 0;
-
-  while (created < TOTAL && stall < randStallLimit){
-    const pick = allowedCoords[(Math.random()*allowedCoords.length)|0];
-    const x = pick[0], y = pick[1], z = pick[2];
-
-    const c = cells[idx(x,y,z)];
-    const cur = c.mineValue|0;
-
-    // 혼합 금지
-    if ((signNeg && cur > 0) || (!signNeg && cur < 0)) { stall++; continue; }
-
-    const curAbs = Math.abs(cur);
-    if (curAbs >= CAP) { stall++; continue; }
-
-    const n_max = Math.min(CAP - curAbs, TOTAL - created);
-    let n;
-    if ((TOTAL - created) > n2) { n = n_max; n2 -= 0.5; }  // ✅ 6짜리 많이(=max 많이)
-    else { n = ((Math.random()*n_max)|0) + 1; }
-
-    // 클러스터링(2D 로직 그대로: n>=2면 확률적으로 “주변 지뢰 없으면 skip”)
-    if (n >= 2){
-      const p = (n === 2 ? 0.2 :
-                n === 3 ? 0.5 :
-                n === 4 ? 0.5 :
-                n === 5 ? 0.5 :
-                n === 6 ? 0.5 : 0);
-      if (Math.random() < p){
-        if (!hasNeighborMineSameColorOnly(x,y,z, signNeg)){
-          stall++; continue;
-        }
-      }
-    }
-
-    c.mineValue = cur + (signNeg ? -n : +n);
-    created += n;
-    stall = 0;
-  }
-  if (created >= TOTAL) return created;
-
-  // ===== 2) 선형 스윕으로 보충(칸 하나를 0->CAP까지 끝까지 채우므로 누락 방지) =====
-  for (let i=0; i<allowedCoords.length && created < TOTAL; i++){
-    const [x,y,z] = allowedCoords[i];
-    while (created < TOTAL && canAdd(x,y,z, signNeg)){
-      addOne(x,y,z, signNeg);
-      created++;
-    }
-  }
-  if (created >= TOTAL) return created;
-
-  // ===== 3) 강제 통합/비우기(상대색을 분산 → 내 색 칸 확보) =====
-  // 2D 로직을 3D allowedCoords 기준으로 그대로 이식
-  let safety = allowedCoords.length * 4;
-
-  const valAt = (x,y,z) => (cells[idx(x,y,z)].mineValue|0);
-  const setAt = (x,y,z,v) => { cells[idx(x,y,z)].mineValue = v|0; };
-
-  while (created < TOTAL && safety-- > 0){
-    let freed = null; // [fx,fy,fz, hadAbs]
-
-    // 3-a) 상대색 칸(작은 수량부터) 찾기
-    find_source:
-    for (let want=1; want<=signCap(oppNeg); want++){
-      for (let i=0; i<allowedCoords.length; i++){
-        const [sx,sy,sz] = allowedCoords[i];
-        const v = valAt(sx,sy,sz);
-        if (v === 0) continue;
-
-        // 상대색만
-        if (signNeg ? (v <= 0) : (v >= 0)) continue;
-        if (Math.abs(v) !== want) continue;
-
-        // 이 칸의 상대색 지뢰를 다른 곳으로 전부 옮길 수 있는지 capacity 체크
-        let remain = Math.abs(v);
-        const capOpp = signCap(oppNeg);
-
-        for (let j=0; j<allowedCoords.length && remain>0; j++){
-          const [tx,ty,tz] = allowedCoords[j];
-          if (tx===sx && ty===sy && tz===sz) continue;
-
-          const vv = valAt(tx,ty,tz);
-
-          // oppNeg 색이 수용 가능한 곳(같은 색 또는 빈칸)
-          if (oppNeg){
-            if (vv > 0) continue; // 혼합 불가
-            const room = capOpp - Math.abs(vv);
-            if (room > 0) remain -= Math.min(room, remain);
-          } else {
-            if (vv < 0) continue;
-            const room = capOpp - Math.abs(vv);
-            if (room > 0) remain -= Math.min(room, remain);
-          }
-        }
-
-        if (remain <= 0){
-          freed = [sx,sy,sz, Math.abs(v)];
-          break find_source;
-        }
-      }
-    }
-
-    if (!freed) break;
-
-    const [freedX, freedY, freedZ, freedHad] = freed;
-
-    // 3-b) 실제로 상대색을 분산해 freed 칸 비우기
-    {
-      let remain = freedHad;
-      const capOpp = signCap(oppNeg);
-
-      // (1) 기존 상대색 칸부터 CAP까지 채우기
-      for (let j=0; j<allowedCoords.length && remain>0; j++){
-        const [tx,ty,tz] = allowedCoords[j];
-        if (tx===freedX && ty===freedY && tz===freedZ) continue;
-
-        const vv = valAt(tx,ty,tz);
-        // oppNeg 색 or 0만 수용
-        if (oppNeg){
-          if (vv > 0) continue;
-          if (vv < 0){
-            const room = capOpp - Math.abs(vv);
-            if (room>0){
-              const mv = Math.min(room, remain);
-              setAt(tx,ty,tz, vv - mv); // vv 음수, 더 음수로
-              remain -= mv;
-            }
-          }
-        } else {
-          if (vv < 0) continue;
-          if (vv > 0){
-            const room = capOpp - Math.abs(vv);
-            if (room>0){
-              const mv = Math.min(room, remain);
-              setAt(tx,ty,tz, vv + mv);
-              remain -= mv;
-            }
-          }
-        }
-      }
-
-      // (2) 부족하면 빈칸을 상대색으로 신규 채우기
-      for (let j=0; j<allowedCoords.length && remain>0; j++){
-        const [tx,ty,tz] = allowedCoords[j];
-        if (tx===freedX && ty===freedY && tz===freedZ) continue;
-
-        const vv = valAt(tx,ty,tz);
-        if (vv !== 0) continue;
-
-        const mv = Math.min(capOpp, remain);
-        setAt(tx,ty,tz, oppNeg ? -mv : +mv);
-        remain -= mv;
-      }
-
-      // 원본 칸 비우기(전량 옮겼으므로 0)
-      setAt(freedX, freedY, freedZ, 0);
-    }
-
-    // 3-c) 비워진 칸에 내 색을 채워 넣기
-    while (created < TOTAL && canAdd(freedX,freedY,freedZ, signNeg)){
-      addOne(freedX,freedY,freedZ, signNeg);
-      created++;
-    }
-  }
-
-  return created;
-}
-
-  function computeAdjValues(){
-    for(const c of cells){
-      let net=0, absSum=0;
-      for(const n of neighbors26(c)){
-        net += n.mineValue;
-        absSum += Math.abs(n.mineValue);
-      }
-      c.adjValue = (net===0) ? ((absSum===0)?0:1000) : net;
-    }
-  }
-
   function expandTrueZerosFrom(start){
     const q=[start];
     const visited=new Set([idx(start.x,start.y,start.z)]);
@@ -2536,6 +2219,8 @@ __focusOutlineToken++; // 진행 중 타이머 무효화
     firstOpen=true; gameState="ready";
     openedCount=0; hoverCell=null;
     placedBlackMines=0; placedWhiteMines=0;
+    field.init_layers(SIZE.x, SIZE.y, SIZE.z, CONFIG.minesPerCell > 0 ? CONFIG.minesTotal : 0, CONFIG.minesPerCell,
+      CONFIG.whiteMinesPerCell > 0 ? CONFIG.whiteMinesTotal : 0, CONFIG.whiteMinesPerCell, CONFIG.aiLevel);
 
     _is_generating = false;
     showOverlay(false);
@@ -2580,7 +2265,6 @@ setFace(0); // ✅ reset은 항상 normal
     };
     if (large){
       _is_generating = true;
-      overlayEl.querySelector('.box').textContent = 'Generating…';
       showOverlay(true);
       setFace(2);
       setTimeout(build, 30);
@@ -3366,397 +3050,6 @@ if (rightDown && !(chordArmed && chordKind==="lr")) {
   function buildMinesVisualAll(){
     for(const c of cells) c.buildMinesVisual();
   }
-  //=====중요!자동풀이====
-  // 3D drop-in: same algorithm + same "first choice" policy as 2D (only +z dimension)
-// Reference implementation and fallback of solveonestep3D below. Mirror any change in mine3d-wasm-src/.
-function solveonestep3D_js(input) {
-  const self = this || {};
-
-  const W = (input && input.columns != null ? input.columns : (input && input.cols != null ? input.cols : (SIZE?.x ?? 0))) | 0;
-  const H = (input && input.rows    != null ? input.rows    : (input && input.rows_ != null ? input.rows_ : (SIZE?.y ?? 0))) | 0;
-  const D = (input && input.depths  != null ? input.depths  : (input && input.depth != null ? input.depth : (SIZE?.z ?? 0))) | 0;
-
-  const capB = (input && input.max_mines != null ? input.max_mines : (input && input.max_mines_black != null ? input.max_mines_black : (CONFIG?.minesPerCell ?? 1))) | 0;
-  const capW = (input && input.max_mines_white != null ? input.max_mines_white : (CONFIG?.whiteMinesPerCell ?? 0)) | 0;
-
-  const numWhite = (input && input.num_mines_white != null)
-    ? (input.num_mines_white | 0)
-    : ((typeof placedWhiteMines !== "undefined" ? placedWhiteMines : 0) | 0);
-
-  const hasWhites = (numWhite > 0) && (capW > 0);
-  const classicMode = (!hasWhites) && (Math.max(1, capB) === 1);
-
-  const idx = (x, y, z) => (x + W * (y + H * z)) | 0;
-
-  // ---------- cell getter ----------
-  function getCell(x,y,z){
-    if (input && typeof input.cellAt === "function") return input.cellAt(x,y,z);
-    // 3dmine.html 기준
-    return cells[idx(x,y,z)];
-  }
-
-  // ---------- near value ----------
-  // input.near_mines가 있으면 near[x][y][z], 없으면 cell.adjValue
-  function nearVal(x,y,z){
-    if (input && input.near_mines){
-      const near = input.near_mines;
-      return (near && near[x] && near[x][y] ? (near[x][y][z] | 0) : 0) | 0;
-    }
-    const c = getCell(x,y,z);
-    return (c ? (c.adjValue|0) : 0) | 0;
-  }
-
-  // ---------- opened 판정 ----------
-  let openedFn = null;
-  if (input && input.opened != null) {
-    if (typeof input.opened === "function") {
-      openedFn = input.opened;
-    } else {
-      const op = input.opened;
-      if (Array.isArray(op) && Array.isArray(op[0]) && Array.isArray(op[0][0])) {
-        openedFn = (x, y, z) => !!op[x][y][z];
-      } else {
-        openedFn = (x, y, z) => !!op[idx(x, y, z)];
-      }
-    }
-  } else {
-    openedFn = (x, y, z) => {
-      const c = getCell(x,y,z);
-      return !!(c && c.isOpen);
-    };
-  }
-
-  // ---------- flag 값(부호 포함) ----------
-  function flagVal(x, y, z) {
-    if (input && input.flags){
-      const flags = input.flags;
-      const v = (flags && flags[x] && flags[x][y]) ? (flags[x][y][z] | 0) : 0;
-      return v | 0;
-    }
-    // 3dmine.html의 현재 마킹 기반
-    const c = getCell(x,y,z);
-    if (!c) return 0;
-    if (c.markType === MARK_POS) return (c.markCount|0);
-    if (c.markType === MARK_NEG) return (-(c.markCount|0))|0;
-    return 0;
-  }
-
-  // ---------- 인접 좌표(26) ----------
-  function neigh(x, y, z) {
-    if (input && typeof input.near_positions === "function") return input.near_positions(x, y, z);
-    // 3dmine.html
-    const c = getCell(x,y,z);
-    const ns = neighbors26(c); // Cell[]
-    const out = new Array(ns.length);
-    for (let i=0;i<ns.length;i++) out[i] = [ns[i].x|0, ns[i].y|0, ns[i].z|0];
-    return out;
-  }
-
-  // =========================================================
-  // 1) 제약에서 frontier(vars/cons) 구성 (2D와 동일)
-  // =========================================================
-  const varIndex = new Map();      // "x,y,z" -> id
-  const vars = [];                // id -> [x,y,z]
-  const cons = [];                // { vars:[id...], target:int, isAbs:bool }
-
-  function addVar(x, y, z) {
-    const key = x + "," + y + "," + z;
-    let id = varIndex.get(key);
-    if (id == null) { id = vars.length; varIndex.set(key, id); vars.push([x, y, z]); }
-    return id;
-  }
-
-  // (A) true-zero(near==0) 열린 칸 → 인접 첫 안전 오픈
-  for (let z = 0; z < D; z++) for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-    if (!openedFn(x, y, z)) continue;
-    const v0 = nearVal(x,y,z) | 0;
-    if (v0 !== 0) continue;
-
-    const adj = neigh(x, y, z);
-
-    let bad = false;
-    for (let i = 0; i < adj.length; i++) {
-      const nx = adj[i][0], ny = adj[i][1], nz = adj[i][2];
-      const f = flagVal(nx, ny, nz);
-      if (f !== 0) { bad = true; break; }
-    }
-    if (bad) continue;
-
-    for (let i = 0; i < adj.length; i++) {
-      const nx = adj[i][0], ny = adj[i][1], nz = adj[i][2];
-      if (openedFn(nx, ny, nz)) continue;
-      if (flagVal(nx, ny, nz) !== 0) continue;
-      return { kind: "open", x: nx, y: ny, z: nz, reason: "RuleA N==0 (true 0)" };
-    }
-  }
-
-  // (B) 일반 숫자칸(±n 또는 1000) 제약 수집
-  for (let z = 0; z < D; z++) for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-    if (!openedFn(x, y, z)) continue;
-
-    const raw = nearVal(x,y,z) | 0;
-    if (raw === 0) continue;
-
-    let target = (raw === 1000 ? 0 : raw) | 0;
-    let isAbs = (raw === 1000);
-    let absFixed = 0;
-
-    const adj = neigh(x, y, z);
-    const vs = [];
-    for (let i = 0; i < adj.length; i++) {
-      const nx = adj[i][0], ny = adj[i][1], nz = adj[i][2];
-      if (openedFn(nx, ny, nz)) continue;
-
-      const f = flagVal(nx, ny, nz);
-      if (f !== 0) {
-        target -= f;
-        absFixed += Math.abs(f);
-        continue;
-      }
-      vs.push(addVar(nx, ny, nz));
-    }
-
-    if (isAbs && absFixed > 0) isAbs = false;
-
-    if (vs.length > 0 || isAbs) cons.push({ vars: vs, target: target | 0, isAbs: !!isAbs });
-  }
-
-  if (vars.length === 0 || cons.length === 0) return null;
-
-  // =========================================================
-  // 2) 로컬 규칙 (2D와 동일 구조/정책)
-  // =========================================================
-  function returnFirstOpenFromList(list, reason) {
-    for (let k = 0; k < list.length; k++) {
-      const item = list[k];
-      const x = Array.isArray(item) ? item[0] : vars[item][0];
-      const y = Array.isArray(item) ? item[1] : vars[item][1];
-      const z = Array.isArray(item) ? item[2] : vars[item][2];
-      if (openedFn(x, y, z)) continue;
-      if (flagVal(x, y, z) !== 0) continue;
-      return { kind: "open", x, y, z, reason };
-    }
-    return null;
-  }
-  function returnFirstFixFromList(list, val, reason) {
-    for (let k = 0; k < list.length; k++) {
-      const item = list[k];
-      const x = Array.isArray(item) ? item[0] : vars[item][0];
-      const y = Array.isArray(item) ? item[1] : vars[item][1];
-      const z = Array.isArray(item) ? item[2] : vars[item][2];
-      if (openedFn(x, y, z)) continue;
-      if (flagVal(x, y, z) !== 0) continue;
-      return { kind: "markMine", x, y, z, reason, val: val | 0 };
-    }
-    return null;
-  }
-
-  // ---- (2-1) RuleA/B ----
-  {
-    for (let ci = 0; ci < cons.length; ci++) {
-      const c = cons[ci];
-      const vs = c.vars;
-      const U = vs.length | 0;
-      const N = c.target | 0;
-      if (U <= 0) continue;
-
-      if (U === 1) {
-        const [x, y, z] = vars[vs[0]];
-        if (c.isAbs && N === 0) continue;
-
-        if (N === 0 && !c.isAbs) {
-          if (!openedFn(x, y, z) && flagVal(x, y, z) === 0)
-            return { kind: "open", x, y, z, reason: "RuleB U==1,N==0" };
-        } else {
-          if (N !== 0 && !openedFn(x, y, z) && flagVal(x, y, z) === 0) {
-            if (N < -capW || N > capB) continue;
-            return { kind: "markMine", x, y, z, reason: "RuleB U==1 exact", val: N | 0 };
-          }
-        }
-      }
-
-      if (!hasWhites) {
-        if (!c.isAbs && N === 0) {
-          const r = returnFirstOpenFromList(vs, "RuleA N==0");
-          if (r) return r;
-        }
-        if (classicMode && !c.isAbs && N === U) {
-          const r = returnFirstFixFromList(vs, 1, "RuleB N==U");
-          if (r) return r;
-        }
-        if (!classicMode && !c.isAbs && N === (U * capB)) {
-          const r = returnFirstFixFromList(vs, capB, "RuleB cap");
-          if (r) return r;
-        }
-      }
-    }
-  }
-
-  // ---- (2-2) Subset ----
-  {
-    const small = [];
-    for (let ci = 0; ci < cons.length; ci++) {
-      const c = cons[ci];
-      if (c.isAbs) continue;
-      if (!c.vars || c.vars.length === 0) continue;
-      if (c.vars.length > 8) continue;
-      small.push({ s: new Set(c.vars), t: c.target | 0 });
-    }
-
-    function isSubset(A, B) {
-      for (const v of A) if (!B.has(v)) return false;
-      return true;
-    }
-
-    // 2D의 (y,x) 정렬을 3D에선 (z,y,x)로 “차원만 +1” 확장
-    function pickFirstCoord(coords) {
-      coords.sort((p, q) => (p[2] - q[2]) || (p[1] - q[1]) || (p[0] - q[0]));
-      return coords[0];
-    }
-
-    for (let i = 0; i < small.length; i++) {
-      for (let j = 0; j < small.length; j++) {
-        if (i === j) continue;
-        const A = small[i], B = small[j];
-        if (!isSubset(A.s, B.s)) continue;
-
-        const S = [];
-        for (const v of B.s) if (!A.s.has(v)) S.push(v);
-        if (S.length === 0) continue;
-
-        const delta = (B.t - A.t) | 0;
-
-        if (S.length === 1) {
-          const [x, y, z] = vars[S[0]];
-          if (openedFn(x, y, z) || flagVal(x, y, z) !== 0) continue;
-          if (delta === 0) return { kind: "open", x, y, z, reason: "subset single exact (0)" };
-          if (delta < -capW || delta > capB) continue;
-          return { kind: "markMine", x, y, z, reason: "subset single exact", val: delta | 0 };
-        }
-
-        if (!hasWhites) {
-          if (delta === 0) {
-            const coords = S.map(id => vars[id]).filter(([x,y,z]) => !openedFn(x,y,z) && flagVal(x,y,z) === 0);
-            if (coords.length) {
-              const [x,y,z] = pickFirstCoord(coords);
-              return { kind: "open", x, y, z, reason: "subset Δ=0" };
-            }
-          } else if (delta === (S.length * capB)) {
-            const coords = S.map(id => vars[id]).filter(([x,y,z]) => !openedFn(x,y,z) && flagVal(x,y,z) === 0);
-            if (coords.length) {
-              const [x,y,z] = pickFirstCoord(coords);
-              return { kind: "markMine", x, y, z, reason: "subset Δ=|S|*cap", val: capB | 0 };
-            }
-          }
-        }
-      }
-    }
-  }
-
-  // ---- (2-3) Bounds ----
-  {
-    const n = vars.length | 0;
-    if (n > 0 && cons.length > 0) {
-      const vmin = new Int16Array(n);
-      const vmax = new Int16Array(n);
-      for (let i = 0; i < n; i++) {
-        vmin[i] = hasWhites ? (-capW | 0) : 0;
-        vmax[i] = capB | 0;
-      }
-
-      for (let iter = 0; iter < 10; iter++) {
-        let any = false;
-        for (let ci = 0; ci < cons.length; ci++) {
-          const c = cons[ci];
-          if (c.isAbs) continue;
-          const vs = c.vars;
-          if (!vs || vs.length === 0) continue;
-          const N = c.target | 0;
-
-          let sumMin = 0, sumMax = 0;
-          for (let k = 0; k < vs.length; k++) { sumMin += vmin[vs[k]]; sumMax += vmax[vs[k]]; }
-
-          for (let k = 0; k < vs.length; k++) {
-            const id = vs[k];
-            const othersMin = sumMin - vmin[id];
-            const othersMax = sumMax - vmax[id];
-            const newMin = Math.max(vmin[id], N - othersMax);
-            const newMax = Math.min(vmax[id], N - othersMin);
-            if (newMin > vmin[id]) { vmin[id] = newMin; any = true; }
-            if (newMax < vmax[id]) { vmax[id] = newMax; any = true; }
-          }
-        }
-        if (!any) break;
-      }
-
-      let best = null;
-      for (let id = 0; id < n; id++) {
-        if (vmin[id] !== vmax[id]) continue;
-        const [x, y, z] = vars[id];
-        if (openedFn(x, y, z) || flagVal(x, y, z) !== 0) continue;
-
-        const v = vmin[id] | 0;
-        const cand = (v === 0)
-          ? { kind: "open", x, y, z, reason: hasWhites ? "bounds (general) ==0" : "bounds min==max==0" }
-          : { kind: "markMine", x, y, z, reason: hasWhites ? "bounds (general) exact" : "bounds exact", val: v | 0 };
-
-        // 2D의 (y,x) 비교를 3D에선 (z,y,x)로 확장
-        if (!best || (cand.z < best.z) || (cand.z === best.z && (cand.y < best.y || (cand.y === best.y && cand.x < best.x))))
-          best = cand;
-      }
-      if (best) return best;
-    }
-  }
-
-  // ---- (3) GAC 훅 (2D와 동일한 “옵션 단계”) ----
-  {
-    const gacFn = (input && typeof input._enforceGACSigned === "function")
-      ? input._enforceGACSigned
-      : (typeof self._enforceGACSigned === "function" ? self._enforceGACSigned : null);
-
-    if (gacFn) {
-      const COMP_CAP = 48;
-      if (vars.length <= COMP_CAP) {
-        const r = gacFn.call(self, vars, cons, capB, capW);
-        if (r && !r.fail && r.decided && r.decided.length) {
-          let best = null;
-          for (let i = 0; i < r.decided.length; i++) {
-            const d = r.decided[i];
-            if (openedFn(d.x, d.y, d.z) || flagVal(d.x, d.y, d.z) !== 0) continue;
-            const cand = (d.type === "open")
-              ? { kind: "open", x: d.x, y: d.y, z: d.z, reason: "GAC domain=={0}" }
-              : { kind: "markMine", x: d.x, y: d.y, z: d.z, reason: "GAC singleton", val: (d.val | 0) };
-
-            if (!best || (cand.z < best.z) || (cand.z === best.z && (cand.y < best.y || (cand.y === best.y && cand.x < best.x))))
-              best = cand;
-          }
-          if (best) return best;
-        }
-      }
-    }
-  }
-
-  return null;
-}
-
-// WebAssembly fast path (mine3d-engine.js): same result for the game's own board, JS for everything else
-let __m3dEngine; // undefined: not tried yet, null: unavailable
-function solveonestep3D(input) {
-  if (input == null && !(this && typeof this._enforceGACSigned === "function") && __m3dEngine !== null) {
-    try {
-      if (!__m3dEngine) __m3dEngine = window.Mine3DEngine.create(window.MINE3D_WASM_B64);
-      const r = __m3dEngine.solve(cells, SIZE.x | 0, SIZE.y | 0, SIZE.z | 0,
-        CONFIG.minesPerCell | 0, CONFIG.whiteMinesPerCell | 0, placedWhiteMines | 0);
-      if (r !== undefined) return r;
-    } catch (e) {
-      __m3dEngine = null;
-    }
-  }
-  return solveonestep3D_js.call(this, input);
-}
-
-// 원하면 전역으로 노출
-window.solveonestep3D = solveonestep3D;
 // ===============================
 // 3D assist (hint/auto) - one step
 // ===============================
@@ -3823,6 +3116,26 @@ function __fixWrongFlag3D(){
   return null;
 }
 
+// The next logical step. A board without guessing: the proof found while it was made. Else what follows from the open numbers.
+// at: where the last search in the proof ended (auto-solve)
+function __nextStep3D(at){
+  let step;
+  if (field._nopick_trace){
+    const cell = (t) => cells[t.x + SIZE.x*t.y];
+    step = field.next_traced((t) => t.kind === "open" ? cell(t).isOpen : t.kind !== "markMine" || __flagSigned3D(cell(t)) === cell(t).mineValue, at);
+    if (step) step = { ...step, val: cell(step).mineValue };
+  } else if (!firstOpen){
+    const flags = field.new_table(), opened = field.new_table();
+    for (const c of cells){
+      const y = c.y + c.z*SIZE.y;
+      flags[c.x][y] = __flagSigned3D(c);
+      opened[c.x][y] = c.isOpen;
+    }
+    step = field.solveonestep({ near_mines: field.near_mines, flags, opened });
+  }
+  return step ? { ...step, y: step.y % SIZE.y, z: (step.y / SIZE.y)|0 } : null;
+}
+
 function __applyStep3D(step){
   if (!step) return false;
   const c = __cellAt3D(step.x|0, step.y|0, step.z|0);
@@ -3857,7 +3170,7 @@ function __applyStep3D(step){
 // parent에서 호출되는 “1스텝 보조(힌트/자동)”
 // 2D 찍기있음 로직과 동일한 우선순위:
 // 1) 오답 깃발 수정
-// 2) solveonestep3D
+// 2) 논리로 정해지는 다음 칸
 // 3) (hint 또는 auto 첫회) 정답 1칸 제공(찍기)
 function __mine3d_assist_once(mode){
   mode = mode || { cause:"hint", isFirstAuto:true };
@@ -3876,10 +3189,9 @@ function __mine3d_assist_once(mode){
     return { ok:true, gameState, step };
   }
 
-  // 2) solveonestep3D
-  step = (typeof solveonestep3D === "function") ? solveonestep3D() : null;
+  // 2) {kind, x,y,z, val?, reason}
+  step = __nextStep3D(mode.at);
   if (step){
-    // solveonestep3D는 {kind, x,y,z, val?, reason}
     __applyStep3D(step);
     return { ok:true, gameState, step };
   }
@@ -3924,22 +3236,26 @@ function __mine3d_assist_once(mode){
     firstAuto = true;
     syncState();
 
+    const at = { i: 0 };
     timer = setInterval(() => {
       if (!running || paused) return;
 
       if (_is_generating) return;   // wait for the board
 
-      // 1틱 1스텝
-      const r = __mine3d_assist_once({ cause:'auto', isFirstAuto: firstAuto });
-      firstAuto = false;
+      // 1틱 1스텝. 풀이 순서가 있는 큰 판은 2D 처럼 여러 칸씩
+      const perTick = field._nopick_trace ? Math.max(1, Math.round(cells.length / 7000)) : 1;
+      for (let k = 0; k < perTick; k++){
+        const r = __mine3d_assist_once({ cause:'auto', isFirstAuto: firstAuto, at });
+        firstAuto = false;
 
-      if (!r || !r.ok || !r.step){
-        stop();
-        return;
+        if (!r || !r.ok || !r.step){
+          stop();
+          return;
+        }
+
+        // (선택) 부모 콘솔에 로그 남기고 싶으면
+        send({ type:'solverStep', step: r.step });
       }
-
-      // (선택) 부모 콘솔에 로그 남기고 싶으면
-      send({ type:'solverStep', step: r.step });
     }, 40);
   }
 

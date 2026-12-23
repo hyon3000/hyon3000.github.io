@@ -540,9 +540,7 @@ function setMenuText(liSelector, label, keyText = "") {
       } else {
         aiLevel = toInt(aiLevel, 0);
       }
-    if (is3DTheme()){
-        aiLevel = 0;              // 모드 0만
-      }
+      if (is3DTheme() && aiLevel !== 0) aiLevel = 2;   // 3D 에는 모드 1이 없다
       // 2) 상한 보정(모든 경로에서 동일하게 강제)
       //    2-1) 검은지뢰 총수 k 보정
       let caps = calcCaps(i, j,depth, l, k, whiteMax);
@@ -613,6 +611,7 @@ __threeD.lastInit = {
     minespercell: minesPerCell,
     whitemines: whiteTotal,
     whiteminespercell: whitePerCell,
+    ai: aiLevel,
   };
 
   if (__threeD.ready) post3D({ type: "init", payload: __threeD.lastInit });
@@ -738,25 +737,25 @@ __threeD.lastInit = {
                   <a href="#">　특대형</a></li>
                 
                 <li class="menu-3d-only menu16"
-                  onclick="return runMenu(() => {execute(7, 7, 10, 1, 0, 0, 0,7);setActiveDifficulty(16);  });"><a
+                  onclick="return runMenu(() => {execute(7, 7, 10, 1, 0, 0, 2, 7);setActiveDifficulty(16);  });"><a
                     href="#">　3D 소형</a></li>
                 <li class="menu-3d-only menu17"
-                  onclick="return runMenu(() => {execute(15, 10, 99, 1, 0, 0, 0,10);setActiveDifficulty(17);  });"><a
+                  onclick="return runMenu(() => {execute(15, 10, 99, 1, 0, 0, 2, 10);setActiveDifficulty(17);  });"><a
                     href="#">　3D 중형</a></li>
                 <li class="menu-3d-only menu18"
-                  onclick="return runMenu(() => {execute(15, 12, 180, 1, 0, 0, 0,12);setActiveDifficulty(18);  });"><a
+                  onclick="return runMenu(() => {execute(15, 12, 180, 1, 0, 0, 2, 12);setActiveDifficulty(18);  });"><a
                     href="#">　3D 대형</a></li>
                 <li class="menu-3d-only menu19"
-                  onclick="return runMenu(() => {execute(15, 10, 500, 3, 0, 0, 0,10);setActiveDifficulty(19);  });"><a
+                  onclick="return runMenu(() => {execute(15, 10, 500, 3, 0, 0, 2, 10);setActiveDifficulty(19);  });"><a
                     href="#">　3D 고난이도</a></li>
                 <li class="menu-3d-only menu20"
-                  onclick="return runMenu(() => {execute(15, 10, 1000, 6, 0, 0, 0,10);setActiveDifficulty(20);  });"><a
+                  onclick="return runMenu(() => {execute(15, 10, 1000, 6, 0, 0, 2, 10);setActiveDifficulty(20);  });"><a
                     href="#">　3D 초고난이도</a></li>
                 <li class="menu-3d-only menu21"
-                  onclick="return runMenu(() => {execute(15, 10, 80, 1, 30, 1, 0,10);setActiveDifficulty(21);  });"><a
+                  onclick="return runMenu(() => {execute(15, 10, 80, 1, 30, 1, 2, 10);setActiveDifficulty(21);  });"><a
                     href="#">　3D 음수</a></li>
                 <li class="menu-3d-only menu22"
-                  onclick="return runMenu(() => {execute(15, 10, 300, 6, 150, 6, 0,10);setActiveDifficulty(22);  });"><a
+                  onclick="return runMenu(() => {execute(15, 10, 300, 6, 150, 6, 2, 10);setActiveDifficulty(22);  });"><a
                     href="#">　3D 음수 고난이도</a></li>
               </ul>
             </li>
@@ -1123,7 +1122,7 @@ __threeD.lastInit = {
       </li>
       <li><strong>찍기 패턴 발생 차단</strong> 모드 성능 주의:
         <ul>
-          <li>초대형 이상의 판에 음수지뢰를 아주 많이 넣으면 수십 초가 걸릴 수 있습니다.</li>
+          <li>초대형 이상의 판에 음수지뢰를 아주 많이 넣거나, 3D 큰 판에 지뢰를 빽빽하게 넣으면 수십 초 이상 걸릴 수 있습니다.</li>
           <li>해당 모드는 “찍기 없는 풀이 순서”를 항상 보장합니다.</li>
         </ul>
       </li>
@@ -1199,9 +1198,9 @@ window.fireConsole = function (id) { var b = document.getElementById(id); if (b)
   <script src="jquery.mswin.js"></script>
   <script src="jquery.mswin.listview.js"></script>
   <script src="jquery.mswin.menu.js"></script>
-  <script src="mine-wasm.js?v=3"></script>
-  <script src="mine-engine.js?v=3"></script>
-  <script src="mine.js?v=5"></script>
+  <script src="mine-wasm.js?v=4"></script>
+  <script src="mine-engine.js?v=4"></script>
+  <script src="mine.js?v=6"></script>
   <script>
         function isKorean() {
       var lang = (navigator.language || navigator.userLanguage || "").toLowerCase();
@@ -2276,7 +2275,7 @@ updateWindowTitle();
               .replace(/복수해가 .*?수정합니다<\/li>/, 'If multiple solutions exist and a guess situation occurs, and you click a mine cell without contradicting revealed info, the board will be modified so that there is no mine in that cell.</li>')
               .replace(/하지만 무제한 구제는 난이도를 심각하게 낮춥니다<\/li>/, 'However, unlimited rescues significantly reduce the difficulty.</li>')
               .replace(/<li><strong>찍기 패턴 발생 차단<\/strong> 모드 성능 주의:/, '<li><strong>Strict no-guess</strong> mode performance caveats:')
-              .replace(/초대형 이상의 판에 음수지뢰를 .*?<\/li>/, 'Boards of XLarge size or more with very many anti-mines may take tens of seconds.</li>')
+              .replace(/초대형 이상의 판에 음수지뢰를 .*?<\/li>/, 'Boards of XLarge size or more with very many anti-mines, and large 3D boards packed with mines, may take tens of seconds or more.</li>')
               .replace(/해당 모드는 “찍기 없는 풀이 순서”를 항상 보장합니다\.<\/li>/, 'This mode guarantees a guess-free solution order.</li>')
               .replace(/도움말/, 'Help')
               .replace(/난이도는 게임에서 선택하세요.\\n?표시는 옵션에서 토글합니다./, 'Select difficulty in-game.\\nToggle question marks in options.');
@@ -2599,17 +2598,11 @@ function _frontierClosedCells(mf) {
         return ((mf.flags[t.x][t.y] || 0) === (mf.mines[t.x][t.y] | 0));
       return true; // rule/subset/flood 등은 힌트/매크로 관점에서 소비된 것으로 간주
     }
-    /* 아직 하지 않은 첫 단계. at({ i })을 주면 지난번에 본 곳부터 이어서 찾는다(자동 풀기) */
-    function _nextVisible(mf, at) {
-      const tr = mf._nopick_trace || [];
-      const from = (i) => { while (i < tr.length && _done(mf, tr[i])) i++; return i; };
-      let i = from(at ? at.i : 0);
-      if (i === tr.length && at && at.i > 0) i = from(0);        // 지나온 칸 중에 되돌려진 것이 있는지 한 번 더
-      if (at) at.i = i;
-      return tr[i] || null;
-    }
-    function humanizeReason(raw) {
+    function _nextVisible(mf, at) { return mf.next_traced((t) => _done(mf, t), at); }
+    /* val: 그 칸의 지뢰 수. 근거에 개수가 없으면 붙인다 */
+    function humanizeReason(raw, val) {
       if (!raw) return "";
+      if (val && !/count=|^exist/.test(raw)) raw += ` count=${val}`;
       const KO = (navigator.language || "").toLowerCase().startsWith("ko");
 
       // 규칙별 정규식 매핑 (위에서부터 우선적용)
@@ -2623,18 +2616,21 @@ function _frontierClosedCells(mf) {
           : "Flags F equals required mines N → all other adjacent cells are safe"],
 
         // Rule B
-        [/^RuleB U==1 exact count=(\d+)/i, (m) => KO
+        [/^RuleB U==1,N==0/i, () => KO
+          ? "주변 닫힌 칸이 1개뿐이고 남은 지뢰가 0 → 그 칸은 안전"
+          : "Only 1 closed neighbor and no mines remaining → that cell is safe"],
+        [/^RuleB U==1 exact count=(-?\d+)/i, (m) => KO
           ? `주변 닫힌 칸 U가 1개이고 남은 지뢰가 ${m[1]}개 → 그 1칸이 전부 지뢰`
           : `Only 1 closed neighbor (U=1) and ${m[1]} mine(s) remaining → that cell must be a mine`],
-        [/^RuleB cap count=(\d+)/i, (m) => KO
+        [/^RuleB cap count=(-?\d+)/i, (m) => KO
           ? `인접 제약(최대 수용)으로 지뢰 ${m[1]}개가 강제`
           : `Capacity bounds force ${m[1]} mine(s)`],
 
         // SUBSET
-        [/^subset single exact count=(\d+)/i, (m) => KO
+        [/^subset single exact count=(-?\d+)/i, (m) => KO
           ? `부분집합 추론으로 해당 칸(묶음)에 지뢰 ${m[1]}개가 정확히 필요`
           : `Subset logic forces exactly ${m[1]} mine(s) in the cell set`],
-        [/^subset Δ=0\b/i, () => KO
+        [/^subset (Δ=0|single exact \(0\))/i, () => KO
           ? "부분집합 추론 결과 Δ=0 → 비교된 나머지 칸은 모두 안전"
           : "Subset logic Δ=0 → remaining compared cells are all safe"],
         [/^subset Δ=\|S\|\*cap\b/i, () => KO
@@ -2645,17 +2641,41 @@ function _frontierClosedCells(mf) {
         [/^exist\(range==\{0\}\)/i, () => KO
           ? "모든 가능한 배치에서 주변 지뢰 수가 0 → 항상 안전"
           : "In all placements neighbors count is 0 → always safe"],
-        [/^exist\(range==\{(\d+)\}\)/i, (m) => KO
+        [/^exist\(range==\{(-?\d+)\}\)/i, (m) => KO
           ? `가능한 배치에서 주변 지뢰 수가 ${m[1]}으로만 일치`
           : `Across all placements the neighbor count is always ${m[1]}`],
 
         // BOUNDS
-        [/^bounds exact count=(\d+)/i, (m) => KO
+        [/^bounds (min==max|\(general\) )==0/i, () => KO
+          ? "상·하한 경계 계산으로 지뢰가 있을 수 없음 → 안전"
+          : "Lower/upper bounds leave no room for a mine → safe"],
+        [/^bounds (?:\(general\) )?exact count=(-?\d+)/i, (m) => KO
           ? `상·하한 경계 계산으로 정확히 지뢰 ${m[1]}개 필요`
           : `Lower/upper bounds force exactly ${m[1]} mine(s)`],
         [/^bounds chord N==minSum\b/i, () => KO
           ? "최소 합이 이미 채워져 더 이상 지뢰 불가 → 나머지는 안전"
           : "Minimum sum already satisfied → remaining cells are safe"],
+
+        [/^GAC domain==\{0\}/i, () => KO
+          ? "둘레의 숫자들과 맞는 값이 0뿐 → 안전"
+          : "0 is the only value that fits the nearby numbers → safe"],
+        [/^GAC singleton/i, () => KO
+          ? "둘레의 숫자들과 맞는 지뢰 수가 하나뿐"
+          : "Only one number of mines fits the nearby numbers"],
+
+        // 3D: 여러 숫자를 함께 볼 때
+        [/^linear==0/i, () => KO
+          ? "둘레의 숫자들을 서로 빼 보면 이 칸에는 지뢰가 없음"
+          : "Subtracting the nearby numbers from each other leaves no mine here"],
+        [/^linear/i, () => KO
+          ? "둘레의 숫자들을 서로 빼 보면 이 칸의 지뢰 수가 하나로 정해짐"
+          : "Subtracting the nearby numbers from each other settles how many mines are here"],
+        [/^contradiction==0/i, () => KO
+          ? "여기에 지뢰가 있다고 하면 둘레의 숫자들과 맞지 않음 → 안전"
+          : "A mine here would contradict the nearby numbers → safe"],
+        [/^contradiction/i, () => KO
+          ? "지뢰 수가 이보다 많거나 적다고 하면 둘레의 숫자들과 맞지 않음"
+          : "Any other number of mines here would contradict the nearby numbers"],
 
         // 기타 자주 보이는 로그 꼬리표
         [/^flood-neighbor\b/i, () => KO
@@ -2665,7 +2685,7 @@ function _frontierClosedCells(mf) {
           ? "첫 클릭으로 시작한 안전 오픈"
           : "Safe open triggered by the first click"],
 
-        [/^RuleB\s+N==U\s+count=(\d+)/i, (m) => KO
+        [/^RuleB\s+N==U\s+count=(-?\d+)/i, (m) => KO
           ? `숫자칸에서 남은 지뢰 수 N이 미정 칸 수 U와 같음 → 그 U칸이 모두 지뢰 (총 ${m[1]}개)`
           : `Remaining mines N equals number of unknown cells U → all U cells are mines (total ${m[1]})`],
 
@@ -2742,7 +2762,7 @@ __pushSolveLog(mf, step, true); // ★ 힌트는 1스텝이므로 즉시 1줄 �
     const reason =
       (step.reason === "찍기 불가피-한 칸의 정답을 제공")
         ? _msg('i18n-guess-needed', 'i18n-guess-needed-en')
-        : humanizeReason(step.reason || "");
+        : humanizeReason(step.reason || "", step.val);
     if (step.kind === "open") {
       alert(_msg('i18n-next-open', 'i18n-next-open-en', { x: step.x, y: step.y, reason }));
     } else if (step.kind === "fixFlag") {
@@ -3743,11 +3763,13 @@ const misFlag =
     alert(ko ? '찍기 불가피 — 한 칸의 정답을 제공.' : 'Guess unavoidable — revealing the truth for one cell');
   }
 
+  const why = step.usedGuess ? _msg('i18n-guess-needed', 'i18n-guess-needed-en') : humanizeReason(reason, step.val);
+
   if (step.kind === 'open') {
     alert(
       ko
-        ? `다음으로 열어야 하는 안전한 칸: (${x}, ${y}, ${z}). 근거: ${reason}`
-        : `Next safe cell to open: (${x}, ${y}, ${z}). Rationale: ${reason}`
+        ? `다음으로 열어야 하는 안전한 칸: (${x}, ${y}, ${z}). 근거: ${why}`
+        : `Next safe cell to open: (${x}, ${y}, ${z}). Rationale: ${why}`
     );
     return;
   }
@@ -3759,8 +3781,8 @@ const misFlag =
 
     alert(
       ko
-        ? `다음 위치에 ${isWhite ? '음수 지뢰' : '지뢰'} 깃발 ${n}개: (${x}, ${y}, ${z}). 근거: ${reason}`
-        : `Place ${n} ${isWhite ? 'anti-mine' : 'mine'} flag(s) at (${x}, ${y}, ${z}). Rationale: ${reason}`
+        ? `다음 위치에 ${isWhite ? '음수 지뢰' : '지뢰'} 깃발 ${n}개: (${x}, ${y}, ${z}). 근거: ${why}`
+        : `Place ${n} ${isWhite ? 'anti-mine' : 'mine'} flag(s) at (${x}, ${y}, ${z}). Rationale: ${why}`
     );
     return;
   }
@@ -3861,51 +3883,14 @@ function syncDepthUI(){
   document.getElementById('lbl-depth2')?.style.setProperty('display', on ? '' : 'none');
   document.getElementById('c-depth')?.style.setProperty('display', on ? '' : 'none');
 }
-const __aiBackup = {
-  mainHTML: null,
-  customHTML: null,
-};
-
+// 3D 에는 모드 1(무제한 구제)이 없다
 function syncAIModeUI(){
   const on = is3DTheme();
-
-  // 메인 셀렉트
-  const sel = document.getElementById('ai');
-  if (sel){
-    if (__aiBackup.mainHTML === null) __aiBackup.mainHTML = sel.innerHTML;
-
-    if (on){
-      //브라우저가 영어인지 확인해야함, 영어이면 영어문구
-      if((navigator.language || '').toLowerCase().startsWith('ko')){
-        sel.innerHTML = `<option value="0" selected>0: 찍기 허용 + 최소 구제</option>`;
-      } else {
-        sel.innerHTML = `<option value="0" selected>0: Allow Guessing + Minimal Rescue</option>`;
-      }
-      sel.value = '0';
-    } else {
-      sel.innerHTML = __aiBackup.mainHTML;
-      // 기본 2로 복구(원래 로직 유지)
-      sel.value = sel.value || '2';
-    }
-  }
-
-  // 커스텀 다이얼로그 셀렉트
-  const csel = document.getElementById('c-ai');
-  if (csel){
-    if (__aiBackup.customHTML === null) __aiBackup.customHTML = csel.innerHTML;
-
-    if (on){
-      //브라우저가 영어인지 확인해야함, 영어이면 영어문구
-      if((navigator.language || '').toLowerCase().startsWith('ko')){
-        csel.innerHTML = `<option value="0" selected>0: 찍기 허용 + 최소 구제</option>`;
-      } else {
-        csel.innerHTML = `<option value="0" selected>0: Allow Guessing + Minimal Rescue</option>`;
-      }
-      csel.value = '0';
-    } else {
-      csel.innerHTML = __aiBackup.customHTML;
-      csel.value = csel.value || '2';
-    }
+  for (const id of ['ai', 'c-ai']){
+    const sel = document.getElementById(id), one = sel && sel.querySelector('option[value="1"]');
+    if (!one) continue;
+    one.hidden = one.disabled = on;
+    if (on && sel.value === '1') sel.value = '2';
   }
 }
 // ===== 3D iframe -> main bridge (face / timer / counters / sound) =====

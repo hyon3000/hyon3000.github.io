@@ -38,9 +38,9 @@ const b64 = /MINE_WASM_B64 = "([^"]+)"/.exec(fs.readFileSync(path.join(dir, "min
 const bytes = Buffer.from(b64, "base64");
 const core = MineEngine.coreFactory(bytes, random);
 
-function board(w, h, black, mb, white, mw) {
+function board(w, h, black, mb, white, mw, layer) {
   const m = new ctx.Minefield(null);
-  m.columns = w; m.rows = h; m.num_mines = black; m.max_mines = mb; m.num_mines_white = white; m.max_mines_white = mw;
+  m.columns = w; m.rows = h; m.layer = layer; m.num_mines = black; m.max_mines = mb; m.num_mines_white = white; m.max_mines_white = mw;
   m.use_nopick = true;
   return m;
 }
@@ -58,8 +58,8 @@ const same = (a, b) => { if (a.length !== b.length) return false; for (let i = 0
 
 // ---- 1. board attempts
 function attemptCase(cfg, seed) {
-  const [w, h, black, mb, white, mw] = cfg.p, x = cfg.x, y = cfg.y;
-  const m = board(w, h, black, mb, white, mw), c = { w, h, black, maxBlack: mb, white, maxWhite: mw, x, y }, info = { p: cfg.p, x, y, seed };
+  const [w, h, black, mb, white, mw, layer] = cfg.p, x = cfg.x, y = cfg.y;
+  const m = board(w, h, black, mb, white, mw, layer), c = { w, h, black, maxBlack: mb, white, maxWhite: mw, x, y, layer }, info = { p: cfg.p, x, y, seed };
   let inside;
   m.__inside = f => { inside = f; };
   m.__dbg = gen => gen(x, y);
@@ -102,6 +102,10 @@ function attemptSuite() {
   for (const p of [[30, 16, 99, 1, 0, 0], [30, 16, 40, 1, 20, 1], [30, 16, 120, 2, 0, 0], [30, 16, 220, 4, 0, 0], [30, 16, 110, 4, 30, 2], [30, 16, 420, 4, 0, 0], [30, 16, 530, 5, 0, 0], [30, 16, 680, 6, 0, 0], [30, 16, 240, 6, 100, 6]])
     list.push([p, scale]);
   list.push([[118, 58, 1412, 1, 0, 0], scale], [[60, 40, 1200, 6, 500, 6], 0], [[60, 40, 412, 1, 88, 1], 0], [[640, 480, 63300, 1, 0, 0], 0]);   // 0: one click
+  // 3D, 7th: rows per layer. The seven levels, then small and odd ones
+  for (const p of [[7, 49, 10, 1, 0, 0, 7], [15, 100, 99, 1, 0, 0, 10], [15, 144, 180, 1, 0, 0, 12], [15, 100, 500, 3, 0, 0, 10], [15, 100, 1000, 6, 0, 0, 10], [15, 100, 80, 1, 30, 1, 10], [15, 100, 300, 6, 150, 6, 10],
+    [4, 16, 8, 1, 0, 0, 4], [5, 25, 20, 1, 0, 0, 5], [5, 25, 30, 1, 0, 0, 5], [3, 40, 12, 1, 0, 0, 10], [8, 24, 40, 2, 20, 2, 4], [12, 24, 60, 1, 0, 0, 12], [6, 36, 60, 6, 30, 3, 6], [10, 100, 300, 1, 0, 0, 10], [9, 27, 12, 2, 6, 1, 1]])
+    list.push([p, scale]);
   let n = 0;
   const r = mulberry32(12345);
   for (const [p, reps] of list) {
@@ -121,6 +125,13 @@ function attemptSuite() {
     if (i % shards !== shard) continue;
     attemptCase({ p: [w, h, black, mb, white, mw], x, y }, 500000 + i);
   }
+  for (let i = 0; i < 700 * scale; i++) {
+    const w = 1 + ((r() * 7) | 0), h = 1 + ((r() * 7) | 0), d = 2 + ((r() * 6) | 0), mb = 1 + ((r() * r() * 6) | 0), mw = r() < 0.35 ? 1 + ((r() * r() * 6) | 0) : 0;
+    const cells = w * h * d, black = (r() * cells * 0.3 * Math.sqrt(mb)) | 0, white = mw ? (r() * cells * 0.15 * Math.sqrt(mw)) | 0 : 0;
+    const x = (r() * w) | 0, y = (r() * h * d) | 0;
+    if (i % shards !== shard) continue;
+    attemptCase({ p: [w, h * d, black, mb, white, mw, h], x, y }, 900000 + i);
+  }
 }
 
 // ---- 2. solveonestep
@@ -129,14 +140,15 @@ function stepSuite() {
   const r = mulberry32(777);
   const cfgs = [[9, 9, 10, 1, 0, 0], [16, 16, 40, 1, 0, 0], [30, 16, 99, 1, 0, 0], [30, 16, 120, 2, 0, 0], [30, 16, 220, 4, 0, 0],
     [30, 16, 420, 4, 0, 0], [30, 16, 680, 6, 0, 0], [30, 16, 40, 1, 20, 1], [30, 16, 110, 4, 30, 2], [30, 16, 240, 6, 100, 6],
-    [5, 5, 4, 1, 0, 0], [6, 6, 8, 2, 4, 2], [3, 3, 2, 3, 2, 3], [7, 1, 2, 1, 0, 0], [12, 12, 20, 2, 10, 1], [8, 8, 12, 1, 6, 0]];
+    [5, 5, 4, 1, 0, 0], [6, 6, 8, 2, 4, 2], [3, 3, 2, 3, 2, 3], [7, 1, 2, 1, 0, 0], [12, 12, 20, 2, 10, 1], [8, 8, 12, 1, 6, 0],
+    [7, 49, 10, 1, 0, 0, 7], [7, 49, 50, 1, 0, 0, 7], [6, 36, 50, 3, 0, 0, 6], [6, 36, 70, 6, 0, 0, 6], [5, 40, 12, 1, 6, 1, 5], [5, 40, 20, 4, 12, 4, 5], [4, 16, 9, 1, 0, 0, 4], [3, 12, 5, 2, 3, 2, 2]];
   function compare(m, w, h, near, flags, opened, mb, mw, white, info) {
     const input = { columns: w, rows: h, near_mines: near, flags, opened, max_mines: mb, max_mines_white: mw, num_mines_white: white };
     let t = process.hrtime.bigint();
     const js = m.solveonestep(input);
     stats.jsMs += Number(process.hrtime.bigint() - t) / 1e6;
     t = process.hrtime.bigint();
-    const wa = engine.solveOneStep(w, h, near, flags, (x, y) => opened[x][y], mb, mw, white);
+    const wa = engine.solveOneStep(w, h, near, flags, (x, y) => opened[x][y], mb, mw, white, m.layer);
     stats.wasmMs += Number(process.hrtime.bigint() - t) / 1e6;
     stats.steps++;
     bump(stats.stepKinds, js ? js.kind : "none"); if (js) bump(stats.stepReasons, js.reason);
@@ -146,8 +158,8 @@ function stepSuite() {
   let id = 0;
   for (let rep = 0; rep < 60 * scale; rep++) for (const p of cfgs) {
     const n = id++; if (n % shards !== shard) continue;
-    const [w, h, black, mb, white, mw] = p;
-    const m = board(w, h, black, mb, white, mw);
+    const [w, h, black, mb, white, mw, layer] = p;
+    const m = board(w, h, black, mb, white, mw, layer);
     reseed(9000 + n); m.init_mines(); const rr = mulberry32(31 + n);
     const near = m.near_mines, open = m.new_table(), flags = m.new_table();
     stats.boards++;
@@ -166,7 +178,7 @@ function stepSuite() {
       while (st.length) { const [x, y] = st.pop(); if (o2[x][y] || m.mines[x][y]) continue; o2[x][y] = true; if (near[x][y] === 0) for (const a of m.near_positions(x, y)) st.push(a); }
     };
     for (let x = 0; x < w; x++) for (let y = 0; y < h; y++) if (!m.mines[x][y] && near[x][y] === 0 && rr() < 0.3) flood(x, y);
-    for (let s = 0; s < 250; s++) {
+    for (let s = 0, before = stats.jsMs; s < 250 && stats.jsMs - before < 3000; s++) {      // the reference is slow on boards full of white mines
       const step = compare(m, w, h, near, f2, o2, mb, mw, white, { p, n, s, kind: "play" });
       if (step && step.kind === "open" && !m.mines[step.x][step.y]) flood(step.x, step.y);
       else if (step && step.kind === "markMine") f2[step.x][step.y] = step.val;

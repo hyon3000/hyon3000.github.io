@@ -13,7 +13,7 @@
   function mineCoreFactory(bytes, random) {
     const inst = new WebAssembly.Instance(new WebAssembly.Module(bytes), { env: { random: random } });
     const ex = inst.exports;
-    const args = c => [c.w, c.h, c.black, c.maxBlack, c.white, c.maxWhite, c.x, c.y];
+    const args = c => [c.w, c.h, c.black, c.maxBlack, c.white, c.maxWhite, c.x, c.y, c.layer | 0];
     function read(cfg, p) {
       const buf = ex.memory.buffer, o = new Int32Array(buf, p, 6);
       return {
@@ -24,7 +24,7 @@
     }
     return {
       exports: ex,
-      /* one attempt; cfg = {w,h,black,maxBlack,white,maxWhite,x,y} */
+      /* one attempt; cfg = {w,h,black,maxBlack,white,maxWhite,x,y,layer}; layer: rows per layer of a 3D board (see eachNear in mine.js) */
       attempt(cfg) { return read(cfg, ex.attempt(...args(cfg))); },
       /* the same attempt in pieces: call step() until it returns the result instead of null.
        * The instance must not be used for anything else in between. */
@@ -54,7 +54,8 @@
 
   const ONE_REASON = [null, "RuleA N==0 (true 0)", "RuleB U==1,N==0", "RuleB U==1 exact", "RuleA N==0", "RuleB N==U", "RuleB cap",
     "subset single exact (0)", "subset single exact", "subset Δ=0", "subset Δ=|S|*cap", "bounds (general) ==0",
-    "bounds min==max==0", "bounds (general) exact", "bounds exact", "GAC domain=={0}", "GAC singleton", "exist(range=={0})", v => `exist(range=={${v}})`];
+    "bounds min==max==0", "bounds (general) exact", "bounds exact", "GAC domain=={0}", "GAC singleton", "exist(range=={0})", v => `exist(range=={${v}})`,
+    "linear==0", "linear", "contradiction==0", "contradiction"];
 
   /* ---------- which attempt wins ----------
    * The JS loop: attempts one after another; the first success starts an "additional" phase with what is left
@@ -312,35 +313,38 @@
       init: { type: "init" }
     }, size);
     const slicer = createSlicer();
-    let wasmSlicedBroken = false, current = 0;
+    let attemptCore = null, attemptRand = Math.random, attemptCoreBroken = false, current = 0;
 
-    /* each: usable(cfg), run(cfg, selector, finishResult) -> Promise<attempts started> */
+    /* each: usable(cfg), run(cfg, selector, finishResult) -> Promise<attempts started>.
+     * On this thread also attempts(cfg): startAttempt as for the slicer */
     const inRange = cfg => !cfg || (cfg.w * cfg.h <= 1e6 && Math.max(1, cfg.maxBlack | 0) + Math.max(0, cfg.maxWhite | 0) <= 30);
     const stages = [
       { name: "WebAssembly workers", wasm: true, pool: wasmPool,
         usable: cfg => !!wasmPool && wasmPool.usable && inRange(cfg),
         run: (cfg, sel, done) => wasmPool.run(cfg, sel, done) },
       { name: "WebAssembly on the main thread", wasm: true,
-        usable: cfg => !!bytes && !wasmSlicedBroken && inRange(cfg),
-        run(cfg, sel, done) {
-          let rand = Math.random, core;
-          try { core = mineCoreFactory(bytes, () => rand()); }   // own instance: solveOneStep may run in between
-          catch (e) { wasmSlicedBroken = true; return Promise.reject(e); }
-          return slicer.run(index => {
-            const random = cfg.seed === undefined ? Math.random : attemptRandom(cfg.seed, index), a = core.begin(cfg);
-            return { step() { rand = random; return a.step(); } };
-          }, sel, done);
+        usable: cfg => !!bytes && !attemptCoreBroken && inRange(cfg),
+        attempts(cfg) {
+          if (!attemptCore) {                         // own instance: solveOneStep may run in between
+            try { attemptCore = mineCoreFactory(bytes, () => attemptRand()); }
+            catch (e) { attemptCoreBroken = true; throw e; }
+          }
+          return index => {
+            const random = cfg.seed === undefined ? Math.random : attemptRandom(cfg.seed, index), a = attemptCore.begin(cfg);
+            return { step() { attemptRand = random; return a.step(); } };
+          };
         } },
       { name: "JavaScript workers", pool: jsPool,
         usable: () => !!jsPool && jsPool.usable,
         run: (cfg, sel, done) => jsPool.run(cfg, sel, done) },
       { name: "JavaScript on the main thread",
         usable: () => !!options.jsSearch,
-        run(cfg, sel, done) {
+        attempts(cfg) {
           const search = options.jsSearch(cfg);       // one search: attempts share Math.random, like the plain loop
-          return slicer.run(() => search.attempt(), sel, done);
+          return () => search.attempt();
         } }
     ];
+    for (const s of stages) if (!s.run) s.run = async (cfg, sel, done) => slicer.run(s.attempts(cfg), sel, done);
     function cancel() { current++; if (wasmPool) wasmPool.cancel(); if (jsPool) jsPool.cancel(); slicer.cancel(); }
 
     return {
@@ -370,6 +374,20 @@
         };
         return from(0);
       },
+      /* the first good board, made on this thread at once; null if that takes longer than ms */
+      generateNow(cfg, ms) {
+        cancel();
+        const end = Date.now() + ms, stage = stages.find(s => s.attempts && s.usable(cfg));
+        try {
+          const start = stage.attempts(cfg);
+          for (let i = 0, a = start(0); Date.now() <= end;) {
+            const r = a.step();
+            if (r && r.ok) return r;
+            if (r) a = start(++i);
+          }
+        } catch (e) { console.warn("[mine] no board made at once:", e && e.message); }
+        return null;
+      },
       cancel: cancel,
       /* start the workers ahead of time so that the first click does not pay for it */
       warm(cfg) {
@@ -378,11 +396,11 @@
       },
       destroy() { cancel(); if (wasmPool) wasmPool.destroy(); if (jsPool) jsPool.destroy(); },
 
-      /* near/flags: [x][y] arrays, openedFn(x,y). Returns the step object, null for "no step", undefined if unsupported. */
-      solveOneStep(W, H, near, flags, openedFn, capB, capW, numWhite) {
+      /* near/flags: [x][y] arrays, openedFn(x,y), layer as for attempt(). Returns the step object, null for "no step", undefined if unsupported. */
+      solveOneStep(W, H, near, flags, openedFn, capB, capW, numWhite, layer) {
         if (!bytes || !(W > 0 && H > 0 && W * H <= 4e6 && capB >= 0 && capW >= 0 && capB + capW <= 30)) return undefined;
         if (!mainCore) mainCore = mineCoreFactory(bytes, Math.random);
-        const ex = mainCore.exports, N = W * H, p = ex.one_buffers(W, H);
+        const ex = mainCore.exports, N = W * H, p = ex.one_buffers(W, H, layer | 0);
         const io = new Int32Array(ex.memory.buffer, p, 3 * N);
         for (let x = 0; x < W; x++) {
           const nx = near[x], fx = flags && flags[x];

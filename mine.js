@@ -8,8 +8,18 @@
    * 더 만들어 비교해도 첫 판이 그대로 뽑힌다. 그런 판은 추가로 만들지 않는다. */
   function additionalBoards(field) {
     const oneBlack = (field.max_mines | 0) <= 1, oneWhite = (field.num_mines_white | 0) <= 0 || (field.max_mines_white | 0) <= 1;
-    // 아주 큰 판은 꽉 찬 칸의 비율이 판마다 거의 같아서 더 만들어 볼 것이 없다
-    return (oneBlack && oneWhite) || field.columns * field.rows > 50000 ? 0 : NOPICK_MAX_ADDITIONAL;
+    // 아주 큰 판은 꽉 찬 칸의 비율이 판마다 거의 같아서 더 만들어 볼 것이 없다. 3D 판은 고르지 않는다
+    return (oneBlack && oneWhite) || field.layer || field.columns * field.rows > 50000 ? 0 : NOPICK_MAX_ADDITIONAL;
+  }
+
+  /* 칸 (x, y) 의 이웃마다 fn(nx, ny). 3D 판은 층(field.layer 줄씩)을 아래로 이어 붙인 판으로 다룬다: 위층과 아래층의 칸도
+   * 이웃이라는 것만 다르고(26칸), 나머지는 2D 와 같다 */
+  function eachNear(field, x, y, fn) {
+    const W = field.columns, H = field.rows, L = field.layer || H, top = y - y % L;       // top: 이 층의 첫 줄
+    for (let nx = Math.max(0, x - 1); nx <= Math.min(W - 1, x + 1); nx++)
+      for (let ny = Math.max(top, y - 1); ny <= Math.min(top + L - 1, y + 1); ny++)
+        for (let ty = ny - L; ty <= ny + L; ty += L)
+          if (ty >= 0 && ty < H && (nx !== x || ty !== y)) fn(nx, ty);
   }
   // 생성 엔진 (mine-wasm.js, mine-engine.js): WASM 워커 → WASM 분할 → JS 워커 → JS 분할 순으로 되는 것을 사용
   var engineInstance;
@@ -65,6 +75,7 @@
   }
 
   // 제약마다 나머지 변수들의 최소/최대 합으로 변수의 범위를 더 줄지 않을 때까지 좁힌다. cons: { vars, target, isAbs }
+  // ok: false 는 모순(잘못 꽂은 깃발)을 만나 그만두었다는 뜻
   function shrinkBounds(n, cons, from, to, skipAbs) {
     const vmin = new Int16Array(n).fill(from), vmax = new Int16Array(n).fill(to);
     for (let iter = 0, any = true; any && iter < 200; iter++) {
@@ -75,18 +86,97 @@
         for (const v of vars) { sumMin += vmin[v]; sumMax += vmax[v]; }
         for (const v of vars) {
           const newMin = Math.max(vmin[v], target - (sumMax - vmax[v])), newMax = Math.min(vmax[v], target - (sumMin - vmin[v]));
+          if (newMin > newMax) return { vmin, vmax, ok: false };
           if (newMin > vmin[v]) { vmin[v] = newMin; any = true; }
           if (newMax < vmax[v]) { vmax[v] = newMax; any = true; }
         }
       }
     }
-    return { vmin, vmax };
+    return { vmin, vmax, ok: true };
+  }
+
+  /* 3D: 숫자 하나가 26칸에 걸쳐 있어 숫자 한두 개로는 정해지는 칸이 드물다. 그래서 둘레의 숫자들을 방정식으로 보고 서로 빼서
+   * (가우스 소거) 칸이 적은 식을 만든 뒤, 원래 식과 함께 값의 범위를 좁힌다. 같은 숫자들에 닿는 칸은 합만 중요하므로 한 묶음으로 센다.
+   * assume: 그래도 정해지는 것이 없으면 묶음마다 하나 더 많거나 적다고 해 보고, 모순이 생기면 그 값을 지운다.
+   * 변수마다 하나로 정해진 값이나 null 을 담아 주고, 정해진 것이 없으면(모순일 때도) null 을 준다. from/to: 한 변수의 범위 */
+  const LINEAR_MAX = 16383;                    // 계수가 이보다 커진 식은 버린다
+  function linearPinned(n, cons, from, to, assume) {
+    const of = Array.from({ length: n }, () => []), group = new Map(), groupOf = [], size = [], members = [];
+    cons.forEach((c, i) => { for (const v of c.vars) of[v].push(i); });
+    for (let v = 0; v < n; v++) {
+      const key = of[v].join();
+      let g = group.get(key);
+      if (g === undefined) { group.set(key, g = size.length); size.push(0); members.push(of[v]); }
+      groupOf.push(g); size[g]++;
+    }
+    const G = size.length, lo = size.map(k => from * k), hi = size.map(k => to * k);
+    const rows = cons.map(c => { const r = new Int32Array(G + 1); r[G] = c.target; return r; });
+    members.forEach((list, g) => { for (const c of list) rows[c][g] = 1; });
+    const sparse = r => {
+      const e = { g: [], c: [], target: r[G] };
+      for (let j = 0; j < G; j++) if (r[j]) { e.g.push(j); e.c.push(r[j]); }
+      return e;
+    };
+    const original = rows.map(sparse);
+    const gcd = (a, b) => { a = Math.abs(a); b = Math.abs(b); while (b) [a, b] = [b, a % b]; return a; };
+    const used = new Uint8Array(rows.length);
+    for (let g = 0; g < G; g++) {              // 묶음 g 를 식 하나에만 남긴다
+      let p = -1;
+      for (let i = 0; i < rows.length; i++) if (!used[i] && rows[i][g] && (p < 0 || Math.abs(rows[i][g]) < Math.abs(rows[p][g]))) p = i;
+      if (p < 0) continue;
+      used[p] = 1;
+      const P = rows[p], nz = [];
+      for (let j = 0; j <= G; j++) if (P[j]) nz.push(j);
+      for (let i = 0; i < rows.length; i++) {
+        const R = rows[i];
+        if (i === p || !R[g]) continue;
+        const d = gcd(R[g], P[g]) * Math.sign(P[g]), x = R[g] / d, y = P[g] / d;
+        let e = 0;
+        if (y === 1) for (const j of nz) R[j] -= x * P[j];
+        else for (let j = 0; j <= G; j++) { R[j] = R[j] * y - x * P[j]; e = gcd(e, R[j]); }
+        if (e > 1) for (let j = 0; j <= G; j++) R[j] /= e;
+        if (R.some(a => Math.abs(a) > LINEAR_MAX)) R.fill(0);
+      }
+    }
+    const equations = rows.map(sparse).concat(original).filter(e => e.g.length), m = equations.length;
+    const narrow = (lo, hi) => {               // 묶음마다의 범위를 좁힌다. false: 모순(잘못 꽂은 깃발, 틀린 가정)
+      for (let i = m, at = 0; i > 0; i--, at = (at + 1) % m) {        // 한 바퀴 동안 바뀌는 것이 없을 때까지
+        const { g: gs, c: cs, target } = equations[at];
+        let low = target, high = target, any = false;                 // 식의 값에서 왼쪽의 최대 / 최소를 뺀 것
+        for (let q = 0; q < gs.length; q++) { const a = cs[q], g = gs[q]; low -= a * (a > 0 ? hi[g] : lo[g]); high -= a * (a > 0 ? lo[g] : hi[g]); }
+        if (low > 0 || high < 0) return false;
+        for (let q = 0; q < gs.length; q++) {
+          const a = cs[q], g = gs[q];
+          const x0 = Math.ceil((a > 0 ? low : high) / a + hi[g]), x1 = Math.floor((a > 0 ? high : low) / a + lo[g]);
+          if (x0 > lo[g]) { if (a > 0) high -= a * (x0 - lo[g]); else low -= a * (x0 - lo[g]); lo[g] = x0; any = true; }
+          if (x1 < hi[g]) { if (a > 0) low -= a * (x1 - hi[g]); else high -= a * (x1 - hi[g]); hi[g] = x1; any = true; }
+        }
+        if (any) i = m + 1;
+      }
+      return true;
+    };
+    const settled = () => {
+      const pinned = groupOf.map(g => lo[g] !== hi[g] ? null : lo[g] === from * size[g] ? from : lo[g] === to * size[g] ? to : size[g] === 1 ? lo[g] : null);
+      return pinned.some(v => v !== null) ? pinned : null;
+    };
+    if (!narrow(lo, hi)) return null;
+    let found = settled();
+    for (let g = 0; assume && g < G && !found; g++) {
+      if (lo[g] === hi[g]) continue;
+      for (const side of [0, 1]) {
+        const lo2 = lo.slice(), hi2 = hi.slice();
+        if (side) hi2[g]--; else lo2[g]++;
+        if (!narrow(lo2, hi2)) { if (side) lo[g] = hi[g]; else hi[g] = lo[g]; narrow(lo, hi); break; }
+      }
+      if (lo[g] === hi[g]) found = settled();
+    }
+    return found;
   }
 
   /* 생성기의 추론 기록 [칸 번호, 이유 + 256 * 지뢰 값, ...] (증명된 순서) 을 힌트·자동풀기가 쓰는 객체로 바꾼다 */
   const TRACE_REASONS = [null, "seed", "flood-neighbor", "RuleA N==0", "RuleB U==1,N==0", "subset Δ=0", "bounds min==max==0",
     "bounds (general) ==0", "GAC domain=={0}", "exist(range=={0})", "RuleB N==U", "RuleB cap", "RuleB U==1 exact",
-    "subset Δ=|S|*cap", "subset single exact", "bounds exact", "bounds (general) exact", "GAC singleton", "exist"];
+    "subset Δ=|S|*cap", "subset single exact", "bounds exact", "bounds (general) exact", "GAC singleton", "exist", "linear==0", "linear"];
   function decodeTrace(trace, W) {
     const out = [], texts = new Map();
     for (let i = 0; i < trace.length; i += 2) {
@@ -213,7 +303,7 @@
    * attempt() 는 시도 하나를 돌려주고, step() 은 조금씩 진행해 끝나면 결과를(그 전엔 null) 준다. */
   function nopickSearch(cfg) {
     var field = new Minefield(null);
-    field.columns = cfg.w; field.rows = cfg.h;
+    field.columns = cfg.w; field.rows = cfg.h; field.layer = cfg.layer;
     field.num_mines = cfg.black; field.max_mines = cfg.maxBlack;
     field.num_mines_white = cfg.white; field.max_mines_white = cfg.maxWhite;
     field.use_nopick = true; field.infinite_reloc = false;
@@ -625,7 +715,7 @@
       for (var i = 0; i < adj.length; i++) {
         var nx = adj[i][0], ny = adj[i][1];
         var v = this.mines[nx][ny] | 0;
-        if (v === 0) continue;
+        if (v === 0 || v === BLOCKED) continue;
         var s = (v > 0) ? +1 : -1;
 
         // 1) 다른 색 발견 → 즉시 false
@@ -647,6 +737,17 @@
     /* ---------- 초기화 ---------- */
     // 흰지뢰 인자 추가(하위호환 OK)
     Minefield.prototype.init_board = function (columns, rows, num_mines, max_mines, num_mines_white, max_mines_white, nopick_level) {
+      this._set_board(columns, rows, num_mines, max_mines, num_mines_white, max_mines_white, nopick_level);
+      return this.reset_board();
+    };
+    // 3D: 층을 아래로 이어 붙인 판(eachNear 참고). 지뢰와 풀이만 맡고, 화면은 3dmine.html 이 그린다
+    Minefield.prototype.init_layers = function (columns, rows, depth, num_mines, max_mines, num_mines_white, max_mines_white, nopick_level) {
+      this.cancel_generation();
+      this._nopick_trace = null;
+      this.layer = depth > 1 ? rows : 0;       // 한 층뿐이면 2D 판과 같다
+      this._set_board(columns, rows * depth, num_mines, max_mines, num_mines_white, max_mines_white, nopick_level);
+    };
+    Minefield.prototype._set_board = function (columns, rows, num_mines, max_mines, num_mines_white, max_mines_white, nopick_level) {
       this._adj = null; this._adjW = this._adjH = -1;
       this.use_nopick = (nopick_level === 2);
       this.infinite_reloc = (nopick_level === 1);
@@ -658,7 +759,6 @@
       this.max_mines_white = Math.max(0, (max_mines_white | 0) || 0);
 
       this._ensureWorkBuffers();
-      return this.reset_board();
     };
 
     Minefield.prototype._ensureWorkBuffers = function () {
@@ -1478,7 +1578,9 @@ Minefield.prototype._detachDelegatedEvents = function () {
     /* ---------- 지뢰 뿌리기 ---------- */
     // ★ 지뢰 배치: 1) 원본 랜덤(n2/클러스터) → 2) 선형 보충 → 3) 강제 통합/비우기
     // + 마지막에 "최소 1칸 비워두기" 보장
-    Minefield.prototype.init_mines = function () {
+    // avoid: 비워 둘 칸 [x, y] 들. 3D 판은 첫 클릭 때 만들면서 그 둘레를 비워 둔다
+    const BLOCKED = -1000;           // 놓는 동안 그 칸들의 값: 어느 색으로도 찬 칸이라 아무것도 놓이지 않는다
+    Minefield.prototype.init_mines = function (avoid = []) {
       var x, y;
 
       // 공용 상태 초기화
@@ -1492,6 +1594,7 @@ Minefield.prototype._detachDelegatedEvents = function () {
       const capWhite = Math.max(0, this.max_mines_white | 0);
       const totalBlack = Math.max(0, this.num_mines | 0);
       const totalWhite = Math.max(0, this.num_mines_white | 0);
+      for (const [ax, ay] of avoid) this.mines[ax][ay] = BLOCKED;
 
       // ----- 유틸리티 -----
       const val = (xx, yy) => this.mines[xx][yy];
@@ -1527,7 +1630,7 @@ Minefield.prototype._detachDelegatedEvents = function () {
 
         // ===== 1) 원본 랜덤 뿌리기 (요청: n2/클러스터링 로직 그대로) =====
         //  - 단, 혼합 금지/용량 체크는 색별 규칙으로 반영
-        let n2 = W * H * 220 / 480;      // 전체칸수 * 220/480
+        let n2 = (W * H - avoid.length) * 220 / 480;      // 전체칸수 * 220/480
         let stall = 0;
         while (created < TOTAL && stall < randStallLimit) {
           x = (Math.random() * W) | 0;
@@ -1669,6 +1772,7 @@ Minefield.prototype._detachDelegatedEvents = function () {
       if (totalWhite > 0 && capWhite > 0) {
         placeColorEnhanced(totalWhite, capWhite, /*signNeg=*/true);
       }
+      for (const [ax, ay] of avoid) this.mines[ax][ay] = 0;
 
       // ===== ★ 최종 보정: "최소 1칸은 비워 두기" 보장 =====
       if (!hasZeroCell()) {
@@ -1876,7 +1980,7 @@ Minefield.prototype._detachDelegatedEvents = function () {
       // 제약마다 prefix/suffix로 others 합을 빠르게 계산
       function pruneByConstraint(c) {
         const ids = c.vars, m = ids.length;
-        if (!m) return false;
+        if (!m || m > 8) return false;            // 3D 는 26칸까지: 많으면 알 수 있는 것이 없다
         let localChanged = false;
 
         // prefix/suffix DP: Z = 전부 0으로 만들 수 있는 합, NZ = 0 아닌 값이 하나 이상 있는 조합으로 만들 수 있는 합
@@ -1979,11 +2083,7 @@ Minefield.prototype._detachDelegatedEvents = function () {
           const v = this.mines[x][y];
           if (v === 0) continue;
           const part = v > 0 ? this._near_black : this._near_white, n = Math.abs(v);
-          for (let nx = Math.max(0, x - 1); nx <= Math.min(W - 1, x + 1); nx++) {
-            for (let ny = Math.max(0, y - 1); ny <= Math.min(H - 1, y + 1); ny++) {
-              if (nx !== x || ny !== y) part[nx][ny] += n;
-            }
-          }
+          eachNear(this, x, y, (nx, ny) => { part[nx][ny] += n; });
         }
       }
       this._rebuild_near_from_parts();
@@ -2034,48 +2134,31 @@ Minefield.prototype._detachDelegatedEvents = function () {
       this.game_status = 1;
       const trace = decodeTrace(board.trace, W);       // 빈칸은 모두 들어 있다
       trace.push({ kind: "done", opens: this.remaining });
-      if (trace.length <= 10000) try { this._dumpNopickTrace(trace); } catch (e) { }
+      if (trace.length <= 10000 && !this.layer) try { this._dumpNopickTrace(trace); } catch (e) { }
       this._nopick_trace = trace;                      // 힌트와 자동풀기가 그대로 재생한다
     };
 
-    /* 3x3 안전 첫 클릭이 불가능한 설정인지 */
+    /* 첫 클릭의 둘레(3x3, 3D 는 3x3x3)를 뺀 칸의 share 만큼에 지뢰가 다 들어가는지. 검은 지뢰와 흰 지뢰는 같은 칸을 못 쓴다 */
+    Minefield.prototype._mines_fit = function (x, y, share) {
+      const cells = (total, cap) => total <= 0 ? 0 : cap <= 0 ? Infinity : Math.ceil(total / cap);
+      return cells(this.num_mines | 0, Math.max(1, this.max_mines | 0)) + cells(this.num_mines_white | 0, this.max_mines_white | 0)
+        <= (this.columns * this.rows - this.near_positions(x, y).length - 1) * share;
+    };
+    /* 찍기 없는 판을 만들 수 없는 설정인지 */
     Minefield.prototype._nopickInfeasible = function (firstX, firstY) {
-      const W = this.columns | 0, H = this.rows | 0;
-      const capB = Math.max(1, this.max_mines | 0);
-      const capW = Math.max(0, this.max_mines_white | 0);
-      const totalBlack = Math.max(0, this.num_mines | 0);
-      const totalWhite = Math.max(0, this.num_mines_white | 0);
-      // --- 3x3 보호칸 개수(가장자리면 9보다 작음) ---
-      let protect = 0;
-      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-        const x = firstX + dx, y = firstY + dy;
-        if (x >= 0 && y >= 0 && x < W && y < H) protect++;
-      }
-      const outside = (W * H - protect)*0.7; //65%의 여유 칸수
-      // --- 색 혼합 금지 + cap 고려한 "필요 최소 점유 칸수" ---
-      const needCells = (total, cap) => total <= 0 ? 0 : (cap <= 0 ? Infinity : Math.ceil(total / cap));
-      const needB = needCells(totalBlack, capB);
-      const needW = needCells(totalWhite, capW);
-      return (needB + needW > outside) ||          // 검/흰이 서로 같은 칸을 못 쓰므로 합이 outside를 넘으면 불가
-        (totalBlack > outside * capB) ||           // 검은 용량 한계
-        (totalWhite > outside * capW);             // 흰 용량 한계(흰이 있으면)
+      return !this._mines_fit(firstX, firstY, this.layer ? 0.5 : 0.7);
     };
 
     /* 판 크기·지뢰 설정에 묶인 생성기를 만든다. 반환값(firstX, firstY) 는 시도 하나를 하는 제너레이터: 조금씩 하고 yield 하며, 끝나면
      * { mines, trace, quality } 를(실패면 null) return 한다. 칸 번호는 y*W+x, trace 는 decodeTrace 참고. */
     Minefield.prototype._nopickGenerator = function () {
-      const W = this.columns | 0, H = this.rows | 0, N = W * H;
+      const W = this.columns | 0, H = this.rows | 0, N = W * H, is3D = !!this.layer, NB = is3D ? 26 : 8;   // NB: 이웃은 많아야
       const capB = Math.max(1, this.max_mines | 0);        // 칸당 검은 지뢰 최대
       const capW = this.num_mines_white > 0 ? Math.max(0, this.max_mines_white | 0) : 0;   // 칸당 흰 지뢰 최대
       const lo = 0 - capW, hasWhite = capW > 0, classicMode = !hasWhite && capB === 1;
       const mines = new Int32Array(N), forbid = new Uint8Array(N);                // forbid: 첫 클릭 3x3
-      const adj = new Int32Array(N * 8), adjN = new Uint8Array(N);                // 이웃 칸 번호
-      for (let k = 0; k < N; k++) {
-        const x = k % W, y = (k / W) | 0;
-        for (let i = Math.max(0, x - 1); i <= Math.min(W - 1, x + 1); i++) for (let j = Math.max(0, y - 1); j <= Math.min(H - 1, y + 1); j++) {
-          if (i !== x || j !== y) adj[k * 8 + adjN[k]++] = j * W + i;
-        }
-      }
+      const adj = new Int32Array(N * NB), adjN = new Uint8Array(N);                // 이웃 칸 번호
+      for (let k = 0; k < N; k++) eachNear(this, k % W, (k / W) | 0, (x, y) => { adj[k * NB + adjN[k]++] = y * W + x; });
 
       // ===== 풀이 =====
       // 둘레가 바뀐 숫자만 대기열에 넣고 본다: 숫자 하나 -> 숫자 두 개 -> 이어진 구역 전체. 앞 대기열이 비어야 다음으로 가므로
@@ -2083,7 +2166,8 @@ Minefield.prototype._detachDelegatedEvents = function () {
       const CLOSED = 0, OPEN = 1, KNOWN = 2;                                      // KNOWN: 값이 증명된 지뢰칸
       const ONE = 0, PAIR = 1, COMPONENT = 2, STUCK = 3, EXAMINED = 16, COLLECTED = 32;   // 대기열(STUCK: 듣는 규칙이 없음), 그 옆의 표시
       const R_SEED = 1, R_FLOOD = 2, R_RULEA = 3, R_U1ZERO = 4, R_SUB0 = 5, R_BOUNDS0 = 6, R_GBOUNDS0 = 7, R_GAC0 = 8, R_EXIST0 = 9,
-        S_NEQU = 10, S_CAP = 11, S_U1 = 12, S_SUBCAP = 13, S_SUBONE = 14, S_BOUNDS = 15, S_GBOUNDS = 16, S_GAC = 17, S_EXIST = 18;   // TRACE_REASONS
+        S_NEQU = 10, S_CAP = 11, S_U1 = 12, S_SUBCAP = 13, S_SUBONE = 14, S_BOUNDS = 15, S_GBOUNDS = 16, S_GAC = 17, S_EXIST = 18,
+        R_LINEAR0 = 19, S_LINEAR = 20;                                            // TRACE_REASONS
       const state = new Uint8Array(N), unk = new Uint8Array(N), around = new Uint8Array(N);   // 칸 상태, 이웃의 닫힌 칸 수, 이웃의 지뢰칸 수
       const need = new Int32Array(N);                                             // 이웃의 닫힌 칸들 값의 합
       const trace = new Int32Array(N * 2);                                        // 증명된 칸마다 [칸, 이유 + 256*값], 증명된 순서
@@ -2109,7 +2193,7 @@ Minefield.prototype._detachDelegatedEvents = function () {
         state[k] = v ? KNOWN : OPEN;
         if (!v) left--;
         if (clean) { trace[trLen++] = k; trace[trLen++] = reason + v * 256; }
-        for (let j = k * 8, e = j + adjN[k]; j < e; j++) { const a = adj[j]; unk[a]--; need[a] -= v; changed(a); }
+        for (let j = k * NB, e = j + adjN[k]; j < e; j++) { const a = adj[j]; unk[a]--; need[a] -= v; changed(a); }
         changed(k);
       };
       const ruleOne = k => {
@@ -2120,8 +2204,8 @@ Minefield.prototype._detachDelegatedEvents = function () {
         else if (T === U * lo) { v = lo; r = v ? S_CAP : R_RULEA; }
         else if (T === U * capB) { v = capB; r = classicMode ? S_NEQU : S_CAP; }
         else if (U === 1) { v = T; r = v ? S_U1 : R_U1ZERO; }
-        else return push(PAIR, k);
-        for (let j = k * 8, e = j + adjN[k]; j < e; j++) if (state[adj[j]] === CLOSED) decide(adj[j], v, r);
+        else return push(is3D ? COMPONENT : PAIR, k);
+        for (let j = k * NB, e = j + adjN[k]; j < e; j++) if (state[adj[j]] === CLOSED) decide(adj[j], v, r);
       };
       // 숫자 A, B: B 가 A 의 닫힌 이웃을 모두 가지고 n 칸을 더 가지면, 두 숫자의 차이가 그 n 칸의 합이다
       const rulePair = k => {
@@ -2133,7 +2217,7 @@ Minefield.prototype._detachDelegatedEvents = function () {
           const more = unk[b] > unk[k], A = more ? k : b, B = more ? b : k, n = unk[B] - unk[A], T = need[B] - need[A];
           if (n > 1 && T !== n * lo && T !== n * capB) continue;
           const S = [], ax = A % W, ay = (A / W) | 0;
-          for (let j = B * 8, e = j + adjN[B]; j < e; j++) {
+          for (let j = B * NB, e = j + adjN[B]; j < e; j++) {
             const a = adj[j];
             if (state[a] === CLOSED && (Math.abs(a % W - ax) > 1 || Math.abs(((a / W) | 0) - ay) > 1)) S.push(a);
           }
@@ -2151,13 +2235,13 @@ Minefield.prototype._detachDelegatedEvents = function () {
         while (cons.length < numbers.length && cells.length <= limit) {
           const c = numbers[cons.length], vars = [];
           let mine = false;
-          for (let j = c * 8, e = j + adjN[c]; j < e; j++) {
+          for (let j = c * NB, e = j + adjN[c]; j < e; j++) {
             const a = adj[j];
             if (state[a] === KNOWN) mine = true;
             if (state[a] !== CLOSED) continue;
             if (!localId[a]) {
               localId[a] = cells.push(a);
-              for (let q = a * 8, f = q + adjN[a]; q < f; q++) { const b = adj[q]; if (state[b] === OPEN && !(inQ[b] & COLLECTED)) { inQ[b] |= COLLECTED; numbers.push(b); } }
+              for (let q = a * NB, f = q + adjN[a]; q < f; q++) { const b = adj[q]; if (state[b] === OPEN && !(inQ[b] & COLLECTED)) { inQ[b] |= COLLECTED; numbers.push(b); } }
             }
             vars.push(localId[a] - 1);
           }
@@ -2217,7 +2301,7 @@ Minefield.prototype._detachDelegatedEvents = function () {
       }
       const ruleComponent = k => {
         if (!unk[k] || inQ[k] & EXAMINED) return;
-        const { numbers, cells, cons, all } = collect(k, classicMode ? 40 : 400), n = cells.length;
+        const { numbers, cells, cons, all } = collect(k, classicMode && !is3D ? 40 : 400), n = cells.length;
         let any = false;
         if (!classicMode) {                                 // 칸당 지뢰가 하나면 이 둘은 ruleOne 이 찾은 것 말고는 못 찾는다
           const { vmin, vmax } = shrinkBounds(n, cons, lo, capB, false);
@@ -2231,11 +2315,17 @@ Minefield.prototype._detachDelegatedEvents = function () {
             if (r.decided.length) return;
           }
         }
-        if (all && n <= (classicMode ? 40 : 20)) {
+        if (all && n <= (classicMode ? 40 : 20) && cons.length <= 576) {
           summarizeComponentBounds(n, cons).forEach(([from, to], i) => { if (from === to) { any = true; decide(cells[i], from, from ? S_EXIST : R_EXIST0); } });
           if (any) return;
         }
-        for (const c of all ? numbers : [k]) { inQ[c] |= EXAMINED; push(STUCK, c); }      // 무언가 바뀔 때까지는 더 볼 것이 없다
+        if (is3D) {
+          const pinned = linearPinned(n, cons, lo, capB, false);
+          if (pinned) return pinned.forEach((v, i) => { if (v !== null) decide(cells[i], v, v ? S_LINEAR : R_LINEAR0); });
+        }
+        // 무언가 바뀔 때까지는 더 볼 것이 없다. 3D 에서 다 못 본 구역은 k 에 가까운 숫자들도 거의 같은 것을 보게 되므로 함께 넘긴다
+        const seen = all ? cons.length : is3D ? Math.ceil(cons.length / 3) : 1;
+        for (const c of numbers.slice(0, seen)) { inQ[c] |= EXAMINED; push(STUCK, c); }
       };
 
       // ===== 생성 =====
@@ -2249,7 +2339,7 @@ Minefield.prototype._detachDelegatedEvents = function () {
         for (let k = 0; k < N; k++) {
           const v = mines[k];
           if (!v) left++;
-          else for (let j = k * 8, e = j + adjN[k]; j < e; j++) { around[adj[j]]++; need[adj[j]] += v; }
+          else for (let j = k * NB, e = j + adjN[k]; j < e; j++) { around[adj[j]]++; need[adj[j]] += v; }
         }
         decide(first, 0, R_SEED);
       };
@@ -2265,7 +2355,7 @@ Minefield.prototype._detachDelegatedEvents = function () {
         if (t < 0) return;
         for (let i = Math.floor(moves / N) - 1; i > 0; i--) { const k = freeCell(); if (k >= 0 && around[k] > around[t]) t = k; }
         mines[f] = 0; mines[t] = v;
-        const near = k => adj.subarray(k * 8, k * 8 + adjN[k]);
+        const near = k => adj.subarray(k * NB, k * NB + adjN[k]);
         for (const a of near(f)) { around[a]--; if (state[f] === KNOWN) unk[a]++; else need[a] -= v; }
         for (const a of near(t)) { around[a]++; if (state[t] === CLOSED) need[a] += v; }
         if (state[t] === OPEN) { state[t] = KNOWN; left++; }                      // 아는 지뢰: 둘레 숫자가 뜻하는 바는 그대로다
@@ -2277,12 +2367,12 @@ Minefield.prototype._detachDelegatedEvents = function () {
       // 막는 지뢰: 닫힌 칸의 지뢰. 흰 지뢰가 있으면 합이 0 이어도 못 여니 둘레의 모든 지뢰
       const repair = () => {
         const stuck = Q[STUCK];
-        let best = 9, from = 0;
+        let best = NB + 1, from = 0;
         clean = false; moves++;
         for (let i = 0; i < 16 && stuck.n;) {
           const at = below(stuck.n), k = stuck.a[at], f = [];
           let empty = false;
-          if (state[k] === OPEN) for (let j = k * 8, e = j + adjN[k]; j < e; j++) {
+          if (state[k] === OPEN) for (let j = k * NB, e = j + adjN[k]; j < e; j++) {
             const a = adj[j];
             if (!mines[a]) empty = empty || state[a] === CLOSED;
             else if (hasWhite || state[a] === CLOSED) f.push(a);
@@ -2291,13 +2381,13 @@ Minefield.prototype._detachDelegatedEvents = function () {
           if (f.length < best) { best = f.length; from = f[below(best)]; }
           i++;
         }
-        if (best < 9) return moveMine(from);
+        if (best <= NB) return moveMine(from);
         // 나머지는 지뢰에 둘러싸여 있다: 거기 닿은 지뢰 하나를, 되도록 열린 칸에도 닿은 것으로
         let list = [];
         best = 0;
         for (let k = 0; k < N; k++) if (mines[k]) {
           let closed = 0, open = 0;
-          for (let j = k * 8, e = j + adjN[k]; j < e; j++) { const a = adj[j]; if (state[a] === OPEN) open = 1; else if (!mines[a]) closed = 2; }
+          for (let j = k * NB, e = j + adjN[k]; j < e; j++) { const a = adj[j]; if (state[a] === OPEN) open = 1; else if (!mines[a]) closed = 2; }
           if (!closed || closed + open < best) continue;
           if (closed + open > best) { best = closed + open; list = []; }
           list.push(k);
@@ -2306,12 +2396,11 @@ Minefield.prototype._detachDelegatedEvents = function () {
       };
 
       const attempt = function* (firstX, firstY) {
-        this.init_mines();
+        const start = this.near_positions(firstX, firstY).concat([[firstX, firstY]]);
+        this.init_mines(is3D ? start : []);
         first = firstY * W + firstX; wrong = false; moves = trLen = 0;
-        for (let x = 0; x < W; x++) for (let y = 0; y < H; y++) {
-          mines[y * W + x] = this.mines[x][y];
-          forbid[y * W + x] = Math.abs(x - firstX) <= 1 && Math.abs(y - firstY) <= 1;
-        }
+        for (let x = 0; x < W; x++) for (let y = 0; y < H; y++) mines[y * W + x] = this.mines[x][y];
+        forbid.fill(0); for (const [x, y] of start) forbid[y * W + x] = 1;
         for (let k = 0; k < N; k++) if (forbid[k] && mines[k]) {                  // 첫 3x3 의 지뢰는 밖으로
           const t = freeCell();
           if (t < 0) return null;
@@ -2471,10 +2560,7 @@ Minefield.prototype._detachDelegatedEvents = function () {
       let a = this._adj[x][y];
       if (!a) {
         a = this._adj[x][y] = [];
-        for (let nx = x - 1; nx <= x + 1; nx++) for (let ny = y - 1; ny <= y + 1; ny++) {
-          if (nx === x && ny === y) continue;
-          if (nx >= 0 && ny >= 0 && nx < this._adjW && ny < this._adjH) a.push([nx, ny]);
-        }
+        eachNear(this, x, y, (nx, ny) => a.push([nx, ny]));
       }
       return a;
     };
@@ -2488,6 +2574,12 @@ Minefield.prototype._detachDelegatedEvents = function () {
       this.game_status2 = 0;
       this.on_game_status_changed2();
       return 0;
+    };
+
+    Minefield.slowNote = function () {
+      return (navigator.language || '').toLowerCase().indexOf('ko') === 0
+        ? '아직 찾는 중입니다. F2를 누르면 새로 시작합니다.'
+        : 'Still searching. Press F2 to start over.';
     };
 
     // 2. on_click 수정: 비동기 처리 로직 개선
@@ -2512,9 +2604,7 @@ Minefield.prototype._detachDelegatedEvents = function () {
         this._slowTimer = setTimeout(function () {
           var note = document.createElement('div');
           note.id = 'loading-overlay-note';
-          note.textContent = (navigator.language || '').toLowerCase().indexOf('ko') === 0
-            ? '아직 찾는 중입니다. F2를 누르면 새로 시작합니다.'
-            : 'Still searching. Press F2 to start over.';
+          note.textContent = Minefield.slowNote();
           (overlay.firstElementChild || overlay).appendChild(note);
         }, 5000);
       }
@@ -2587,23 +2677,56 @@ Minefield.prototype._detachDelegatedEvents = function () {
       return {
         w: this.columns, h: this.rows, black: this.num_mines, maxBlack: this.max_mines,
         white: this.num_mines_white, maxWhite: this.max_mines_white, x: x, y: y,
-        budget: NOPICK_TIME_BUDGET, maxExtra: additionalBoards(this)
+        layer: this.layer, budget: NOPICK_TIME_BUDGET, maxExtra: additionalBoards(this)
       };
     };
 
-    /* no-pick 보드를 엔진(워커 또는 분할 실행)으로 만들기 시작하면 true. 완료 후 work() 안의 start()가 그 보드를 사용.
-     * false 는 no-pick 이 아니거나, 불가능한 설정이거나(일반 보드로 대체), mine-engine.js 가 없는 경우 */
-    Minefield.prototype._startInWorkers = function (x, y, work, pressCell) {
+    /* no-pick 보드를 엔진(워커 또는 분할 실행)으로 만들기 시작한다. 끝나면 init_mines_nopick(x, y) 가 그 보드를 쓴다.
+     * null 은 no-pick 이 아니거나, 불가능한 설정이거나(일반 보드로 대체), mine-engine.js 가 없는 경우 */
+    Minefield.prototype._pregenerate = function (x, y) {
       var engine = this.use_nopick === true ? getEngine() : null;
-      if (!engine || this._nopickInfeasible(x, y)) return false;
+      if (!engine || this._nopickInfeasible(x, y)) return null;
       var self = this;
-      var prepare = engine.generate(this._generationConfig(x, y)).then(function (r) {
+      return engine.generate(this._generationConfig(x, y)).then(function (r) {
         r.x = x; r.y = y;
         self._pregen = r;
         console.log(`[Board Generation] ${r.mode}. First board: ${r.firstBoardTime}ms, Additional attempts: ${r.additionalAttempts}, Successful boards: ${r.successfulAttempts}, Best quality: ${r.board.quality}`);
       });
-      this._runGenerating(x, y, prepare, work, pressCell);
-      return true;
+    };
+    // 그 보드로 work() 를 하기로 하면 true
+    Minefield.prototype._startInWorkers = function (x, y, work, pressCell) {
+      var prepare = this._pregenerate(x, y);
+      if (prepare) this._runGenerating(x, y, prepare, work, pressCell);
+      return !!prepare;
+    };
+
+    /* 3D: 첫 클릭 (x, y) 에서 지뢰를 놓는다. 찍기 없는 판이면 풀이 순서 _nopick_trace 도 생긴다.
+     * 금방 되면 null, 오래 걸리면 다 놓였을 때 이행되는 Promise 를 준다(그 사이 새 판이 되면 이행되지 않는다) */
+    const AT_ONCE_MS = 100;
+    Minefield.prototype.start_layers = function (x, y) {
+      if (this.use_nopick !== true || this._nopickInfeasible(x, y)) {
+        const around = this._mines_fit(x, y, 1) ? this.near_positions(x, y) : [];      // 자리가 모자라면 그 칸만 비운다
+        this.init_mines(around.concat([[x, y]]));
+        return null;
+      }
+      const engine = getEngine(), board = engine && engine.generateNow(this._generationConfig(x, y), AT_ONCE_MS);
+      if (board) { this._applyNopickBoard(board); return null; }
+      const place = () => { this.init_mines_nopick(x, y); };
+      if (!engine) { place(); return null; }
+      return this._pregenerate(x, y).then(place, e => {
+        if (e && e.cancelled) return new Promise(() => {});
+        console.error("[mine] board generation failed, generating directly:", e && e.message);
+        place();
+      });
+    };
+    // 풀이 순서에서 아직 하지 않은 첫 단계(없으면 null). at({ i })을 주면 지난번에 본 곳부터 이어서 찾는다(자동 풀기)
+    Minefield.prototype.next_traced = function (done, at) {
+      const tr = this._nopick_trace || [];
+      const from = i => { while (i < tr.length && done(tr[i])) i++; return i; };
+      let i = from(at ? at.i : 0);
+      if (i === tr.length && at && at.i > 0) i = from(0);        // 지나온 칸 중에 되돌려진 것이 있는지 한 번 더
+      if (at) at.i = i;
+      return tr[i] || null;
     };
 
     /* 진행 중인 생성을 버린다 (새 게임, 난이도 변경, 3D 전환) */
@@ -3069,7 +3192,7 @@ Minefield.prototype.solveonestep = function (input) {
     const engine = getEngine();
     if (engine) {
       try {
-        const step = engine.solveOneStep(W, H, near, flags, openedFn, capB, capW, numWhite);
+        const step = engine.solveOneStep(W, H, near, flags, openedFn, capB, capW, numWhite, this.layer);
         if (step !== undefined) return step;
       } catch (e) { console.warn("[mine] WASM solver failed, using JavaScript:", e.message); }
     }
@@ -3095,6 +3218,7 @@ Minefield.prototype.solveonestep = function (input) {
   const varIndex = new Map();      // "x,y" -> id
   const vars = [];                // id -> [x,y]
   const cons = [];                // { vars:[id...], target:int, isAbs:bool, isTrueZero:bool }
+  const conAt = new Map();        // 숫자칸 번호 -> 그 제약
   // isTrueZero: near_mines==0 (진짜0) → 인접은 반드시 0이어야 함 (whites 있어도 안전)
 
   function addVar(x, y) {
@@ -3163,7 +3287,7 @@ Minefield.prototype.solveonestep = function (input) {
     if (isAbs && absFixed > 0) isAbs = false;
 
     // 변수 없고 isAbs도 아니면 제약 의미 없음
-    if (vs.length > 0 || isAbs) cons.push({ vars: vs, target: target | 0, isAbs: !!isAbs });
+    if (vs.length > 0 || isAbs) { conAt.set(idx(x, y), cons.length); cons.push({ vars: vs, target: target | 0, isAbs: !!isAbs }); }
   }
 
   if (vars.length === 0 || cons.length === 0) return null;
@@ -3334,11 +3458,12 @@ Minefield.prototype.solveonestep = function (input) {
     const n = vars.length | 0;
     if (n > 0 && cons.length > 0) {
       // abs 제약은 bounds로 다루기 애매하니 제외(안전 우선)
-      ({ vmin, vmax } = shrinkBounds(n, cons, hasWhites ? -capW : 0, capB, true));
+      let ok;
+      ({ vmin, vmax, ok } = shrinkBounds(n, cons, hasWhites ? -capW : 0, capB, true));
 
       // "첫 번째 셀" 반환: 좌표순으로 가장 먼저 확정되는 것을 반환
       let best = null;
-      for (let id = 0; id < n; id++) {
+      for (let id = 0; ok && id < n; id++) {
         if (vmin[id] !== vmax[id]) continue;
         const [x, y] = vars[id];
         if (openedFn(x, y) || flagVal(x, y) !== 0) continue;
@@ -3351,6 +3476,34 @@ Minefield.prototype.solveonestep = function (input) {
         if (!best || (cand.y < best.y) || (cand.y === best.y && cand.x < best.x)) best = cand;
       }
       if (best) return best;
+    }
+  }
+
+  // ---- (2-4) 3D: 가까운 숫자들을 서로 뺀다(생성기의 collect 처럼 400칸쯤씩). 어디에서도 안 되면 가정도 해 본다 ----
+  if (this.layer) for (const assume of [false, true]) {
+    const done = new Uint8Array(cons.length);
+    for (let ci = 0; ci < cons.length; ci++) {
+      if (done[ci]) continue;
+      const list = [ci], inList = new Set(list), id = new Map(), sub = [];
+      while (sub.length < list.length && id.size <= 400) {
+        const c = cons[list[sub.length]];
+        sub.push({ target: c.target, vars: c.vars.map(v => {
+          if (!id.has(v)) {
+            id.set(v, id.size);
+            for (const [x, y] of neigh(vars[v][0], vars[v][1])) { const d = conAt.get(idx(x, y)); if (d !== undefined && !inList.has(d)) { inList.add(d); list.push(d); } }
+          }
+          return id.get(v);
+        }) });
+      }
+      const cells = [...id.keys()], pinned = linearPinned(cells.length, sub, hasWhites ? -capW : 0, capB, assume);
+      if (pinned) {
+        const at = i => idx(vars[cells[i]][0], vars[cells[i]][1]), why = assume ? "contradiction" : "linear";
+        let best = -1;
+        pinned.forEach((val, i) => { if (val !== null && (best < 0 || at(i) < at(best))) best = i; });
+        const [x, y] = vars[cells[best]], val = pinned[best];
+        return val === 0 ? { kind: "open", x, y, reason: why + "==0" } : { kind: "markMine", x, y, reason: why, val };
+      }
+      for (const c of sub.length === list.length ? list : list.slice(0, Math.ceil(sub.length / 3))) done[c] = 1;
     }
   }
 
@@ -3382,7 +3535,7 @@ Minefield.prototype.solveonestep = function (input) {
     }
     if (best) return best;
     for (const p of parts) {
-      if (p.broken) continue;
+      if (p.broken || (this.layer && p.vars.length > 48)) continue;      // 3D 의 큰 구역은 이 탐색으로 다 못 본다
       const cell = i => idx(p.vars[i][0], p.vars[i][1]);
       const wanted = p.vars.map((_, i) => i).sort((i, j) => cell(i) - cell(j)).filter(i => !best || cell(i) < idx(best.x, best.y));
       const r = wanted.length ? exactPinned(p.vars.length, p.cons, p.lo, p.hi, wanted) : null;

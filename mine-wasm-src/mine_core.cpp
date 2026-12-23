@@ -39,24 +39,28 @@ template <class T> static T *alloc(int n) {
 
 /* ---------- board ---------- */
 static int W, H, N;
+static int L, NB;                    // a 3D board is its layers one below the other, with L rows each (2D: H); NB: most neighbours a cell can have
 static int numB, maxB, numW, maxW;   // this.num_mines, max_mines, num_mines_white, max_mines_white
 static int capB, capW;               // max(1,max_mines), max(0,max_mines_white)
 static int hasWhite, classicMode;
 static int *mines;                   // index y*W+x
-static int *adj; static u8 *adjN;    // near_positions order: x outer, y inner
+static int *adj; static u8 *adjN;    // near_positions order: x outer, then y, then the layer
 
 static void buildAdj() {
-  for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
-    int k = y * W + x, c = 0;
-    for (int nx = x - 1; nx <= x + 1; nx++) for (int ny = y - 1; ny <= y + 1; ny++) {
-      if (nx == x && ny == y) continue;
-      if (nx >= 0 && ny >= 0 && nx < W && ny < H) adj[k * 8 + c++] = ny * W + nx;
-    }
+  for (int k = 0; k < N; k++) {
+    int x = k % W, y = k / W % L, z = k / W / L, c = 0;
+    for (int nx = imax(0, x - 1); nx <= imin(W - 1, x + 1); nx++) for (int ny = imax(0, y - 1); ny <= imin(L - 1, y + 1); ny++)
+      for (int nz = imax(0, z - 1); nz <= imin(H / L - 1, z + 1); nz++) {
+        int a = (nz * L + ny) * W + nx;
+        if (a != k) adj[k * NB + c++] = a;
+      }
     adjN[k] = c;
   }
 }
 
 /* ---------- init_mines ---------- */
+enum { BLOCKED = -1000 };               // marks the cells that stay empty (3D: the first 3x3x3) while mines are placed
+static int placeable;                   // the other cells
 static inline int randBelow(double n) { return (int)(js_random() * n); }
 static int canAdd(int k, int neg) {
   int v = mines[k];
@@ -66,7 +70,7 @@ static int canAdd(int k, int neg) {
 static int hasNeighborSameOnly(int k, int neg) {
   int want = neg ? -1 : 1, same = 0;
   for (int i = 0; i < adjN[k]; i++) {
-    int v = mines[adj[k * 8 + i]]; if (!v) continue;
+    int v = mines[adj[k * NB + i]]; if (!v || v == BLOCKED) continue;
     if ((v > 0 ? 1 : -1) != want) return 0;
     same = 1;
   }
@@ -75,7 +79,7 @@ static int hasNeighborSameOnly(int k, int neg) {
 static void placeColor(int TOTAL, int CAP, int neg) {
   int created = 0;
   int randStallLimit = imax(2000, (int)((double)W * H * 8));
-  double n2 = (double)(W * H) * 220 / 480;
+  double n2 = (double)placeable * 220 / 480;
   int stall = 0;
   while (created < TOTAL && stall < randStallLimit) {
     int x = randBelow(W), y = randBelow(H), k = y * W + x;
@@ -165,11 +169,13 @@ static int tryFreeOneCell(int neg) {
   }
   return 0;
 }
+static u8 *forbid;                      // the first 3x3
 static void initMines() {
-  memset(mines, 0, N * sizeof(int));
+  for (int k = 0; k < N; k++) mines[k] = L < H && forbid[k] ? BLOCKED : 0;
   int totalB = imax(0, numB), totalW = imax(0, numW);
   placeColor(totalB, capB, 0);
   if (totalW > 0 && capW > 0) placeColor(totalW, capW, 1);
+  if (L < H) for (int k = 0; k < N; k++) if (forbid[k]) mines[k] = 0;
   int zero = 0;
   for (int k = 0; k < N; k++) if (!mines[k]) { zero = 1; break; }
   if (!zero) {
@@ -208,7 +214,7 @@ static void initMines() {
 struct Con { int off, len, target, isAbs; };
 static Con *sub; static int nSub; static int *subConsVars; static int *subVars; static int nSubVars; static int *localId;
 static short *vmin, *vmax;
-static void shrinkBounds(int n, const Con *cs, int nc, const int *cv, int from, int to, int skipAbs) {
+static int shrinkBounds(int n, const Con *cs, int nc, const int *cv, int from, int to, int skipAbs) {      // 0: contradiction
   for (int i = 0; i < n; i++) { vmin[i] = (short)from; vmax[i] = (short)to; }
   for (int iter = 0; iter < 200; iter++) {
     int any = 0;
@@ -220,12 +226,14 @@ static void shrinkBounds(int n, const Con *cs, int nc, const int *cv, int from, 
         int id = vs[k];
         int newMin = imax(vmin[id], T - (sumMax - vmax[id]));
         int newMax = imin(vmax[id], T - (sumMin - vmin[id]));
+        if (newMin > newMax) return 0;
         if (newMin > vmin[id]) { vmin[id] = (short)newMin; any = 1; }
         if (newMax < vmax[id]) { vmax[id] = (short)newMax; any = 1; }
       }
     }
     if (!any) break;
   }
+  return 1;
 }
 
 /* ---------- _enforceGACSigned ---------- */
@@ -258,7 +266,7 @@ static int sumsTo(const Bits &a, const Bits &b, int pos, int base, int len) {
   return 0;
 }
 static int gacPrune(const Con &c, const int *ids) {   // 0 nothing, 1 changed, 2 fail
-  int m = c.len; if (!m) return 0;
+  int m = c.len; if (!m || m > 8) return 0;           // 3D: up to 26, too many to tell
   int lo = -gacCapW, hi = gacCapB, RANGE = hi - lo + 1;
   int len = gacCapB * m + gacCapW * m + 1, base = gacCapW * m, changed = 0;
   prefZ[0] = 1; prefNZ[0] = Bits{{0, 0, 0, 0}};
@@ -401,7 +409,7 @@ static void summarize() {
 enum { CLOSED, OPEN, KNOWN };           // KNOWN: a mine cell whose value is proven
 enum { ONE, PAIR, COMPONENT, STUCK, EXAMINED = 16, COLLECTED = 32 };   // queues (STUCK: no rule helps), then flags next to them
 enum { R_SEED = 1, R_FLOOD, R_RULEA, R_U1ZERO, R_SUB0, R_BOUNDS0, R_GBOUNDS0, R_GAC0, R_EXIST0,
-       S_NEQU, S_CAP, S_U1, S_SUBCAP, S_SUBONE, S_BOUNDS, S_GBOUNDS, S_GAC, S_EXIST };   // TRACE_REASONS in mine.js
+       S_NEQU, S_CAP, S_U1, S_SUBCAP, S_SUBONE, S_BOUNDS, S_GBOUNDS, S_GAC, S_EXIST, R_LINEAR0, S_LINEAR };   // TRACE_REASONS in mine.js
 static u8 *state, *unk, *around;        // of a cell; its closed neighbours; its mine cells
 static int *need;                       // sum of the values of its closed neighbours
 static int left, clean, wrong;          // empty cells still closed; no mine was moved in this pass; a false proof
@@ -427,7 +435,7 @@ static void decide(int k, int v, int reason) {      // closed cell k is proven t
   state[k] = v ? KNOWN : OPEN;
   if (!v) left--;
   if (clean) { tr[trLen++] = k; tr[trLen++] = reason + v * 256; }
-  for (int j = 0; j < adjN[k]; j++) { int a = adj[k * 8 + j]; unk[a]--; need[a] -= v; changed(a); }
+  for (int j = 0; j < adjN[k]; j++) { int a = adj[k * NB + j]; unk[a]--; need[a] -= v; changed(a); }
   changed(k);
 }
 static void ruleOne(int k) {
@@ -437,8 +445,8 @@ static void ruleOne(int k) {
   else if (T == -U * capW) { v = -capW; r = v ? S_CAP : R_RULEA; }
   else if (T == U * capB) { v = capB; r = classicMode ? S_NEQU : S_CAP; }
   else if (U == 1) { v = T; r = v ? S_U1 : R_U1ZERO; }
-  else return push(PAIR, k);
-  for (int j = 0; j < adjN[k]; j++) { int a = adj[k * 8 + j]; if (state[a] == CLOSED) decide(a, v, r); }
+  else return push(L < H ? COMPONENT : PAIR, k);
+  for (int j = 0; j < adjN[k]; j++) { int a = adj[k * NB + j]; if (state[a] == CLOSED) decide(a, v, r); }
 }
 /* two numbers A and B, B having A's closed neighbours and n more: the difference of the numbers is the sum of those n */
 static void rulePair(int k) {
@@ -451,7 +459,7 @@ static void rulePair(int k) {
     if (n > 1 && T != -n * capW && T != n * capB) continue;
     int S[8], m = 0, ax = more ? x : bx, ay = more ? y : by;
     for (int j = 0; j < adjN[B]; j++) {
-      int a = adj[B * 8 + j];
+      int a = adj[B * NB + j];
       if (state[a] == CLOSED && (iabs(a % W - ax) > 1 || iabs(a / W - ay) > 1)) S[m++] = a;
     }
     if (m != n) continue;               // not all of A's closed neighbours are next to B
@@ -469,12 +477,12 @@ static int collect(int k, int limit) {
   for (; nSub < nc && nSubVars <= limit; nSub++) {
     int c = subCell[nSub], off = nv, mine = 0;
     for (int j = 0; j < adjN[c]; j++) {
-      int a = adj[c * 8 + j];
+      int a = adj[c * NB + j];
       if (state[a] == KNOWN) mine = 1;
       if (state[a] != CLOSED) continue;
       if (!localId[a]) {
         subVars[nSubVars++] = a; localId[a] = nSubVars;
-        for (int q = 0; q < adjN[a]; q++) { int b = adj[a * 8 + q]; if (state[b] == OPEN && !(inQ[b] & COLLECTED)) { inQ[b] |= COLLECTED; subCell[nc++] = b; } }
+        for (int q = 0; q < adjN[a]; q++) { int b = adj[a * NB + q]; if (state[b] == OPEN && !(inQ[b] & COLLECTED)) { inQ[b] |= COLLECTED; subCell[nc++] = b; } }
       }
       subConsVars[nv++] = localId[a] - 1;
     }
@@ -485,9 +493,10 @@ static int collect(int k, int limit) {
   work -= nSub;
   return nSub == nc;
 }
+#include "linear.inc"
 static void ruleComponent(int k) {
   if (!unk[k] || inQ[k] & EXAMINED) return;
-  int all = collect(k, classicMode ? 40 : 400), any = 0;
+  int all = collect(k, classicMode && L == H ? 40 : 400), any = 0;
   if (!classicMode) {                   // with one mine per cell these two find nothing that ruleOne does not
     shrinkBounds(nSubVars, sub, nSub, subConsVars, -capW, capB, 0);
     for (int i = 0; i < nSubVars; i++) if (vmin[i] == vmax[i]) {
@@ -500,12 +509,18 @@ static void ruleComponent(int k) {
       if (nDec) return;
     }
   }
-  if (all && nSubVars <= (classicMode ? 40 : 20)) {
+  if (all && nSubVars <= (classicMode ? 40 : 20) && nSub <= 64 * 9) {
     summarize(); work -= 50;
     for (int i = 0; i < nSubVars; i++) if (bMin[i] == bMax[i]) { any = 1; decide(subVars[i], bMin[i], bMin[i] ? S_EXIST : R_EXIST0); }
     if (any) return;
   }
-  for (int i = 0; i < (all ? nSub : 1); i++) { inQ[subCell[i]] |= EXAMINED; push(STUCK, subCell[i]); }   // until something changes
+  if (L < H && linearPinned(-capW, capB, 0)) {
+    for (int i = 0; i < nSubVars; i++) if (pinned[i] != UNKNOWN) decide(subVars[i], pinned[i], pinned[i] ? S_LINEAR : R_LINEAR0);
+    return;
+  }
+  // Nothing more to see until something changes. In 3D, where the area was too big to see all of it, the numbers near k would see almost the same
+  int seen = all ? nSub : L < H ? (nSub + 2) / 3 : 1;
+  for (int i = 0; i < seen; i++) { inQ[subCell[i]] |= EXAMINED; push(STUCK, subCell[i]); }
 }
 
 /* ---------- generator ----------
@@ -515,17 +530,19 @@ static void ruleComponent(int k) {
 enum { PENDING = 2 };
 static int first, moves;
 static void startPass() {
+#ifdef STATS
+  passes++;
+#endif
   memset(state, 0, N); memset(inQ, 0, N); memset(around, 0, N); memset(need, 0, N * sizeof(int));
   for (int q = 0; q < 4; q++) Q[q].head = Q[q].n = 0;
   left = trLen = 0; clean = 1;
   for (int k = 0; k < N; k++) {
     unk[k] = adjN[k];
     if (!mines[k]) left++;
-    else for (int j = 0; j < adjN[k]; j++) { int a = adj[k * 8 + j]; around[a]++; need[a] += mines[k]; }
+    else for (int j = 0; j < adjN[k]; j++) { int a = adj[k * NB + j]; around[a]++; need[a] += mines[k]; }
   }
   decide(first, 0, R_SEED);
 }
-static u8 *forbid;                      // the first 3x3
 static int freeCell() {                 // a random empty cell outside the first 3x3, or -1
   for (int i = 0; i < 20; i++) { int k = randBelow(N); if (!mines[k] && !forbid[k]) return k; }
   return -1;
@@ -537,22 +554,22 @@ static void moveMine(int f) {
   if (t < 0) return;
   for (int i = moves / N - 1; i > 0; i--) { int k = freeCell(); if (k >= 0 && around[k] > around[t]) t = k; }
   mines[f] = 0; mines[t] = v;
-  for (int j = 0; j < adjN[f]; j++) { int a = adj[f * 8 + j]; around[a]--; if (state[f] == KNOWN) unk[a]++; else need[a] -= v; }
-  for (int j = 0; j < adjN[t]; j++) { int a = adj[t * 8 + j]; around[a]++; if (state[t] == CLOSED) need[a] += v; }
+  for (int j = 0; j < adjN[f]; j++) { int a = adj[f * NB + j]; around[a]--; if (state[f] == KNOWN) unk[a]++; else need[a] -= v; }
+  for (int j = 0; j < adjN[t]; j++) { int a = adj[t * NB + j]; around[a]++; if (state[t] == CLOSED) need[a] += v; }
   if (state[t] == OPEN) { state[t] = KNOWN; left++; }    // a known mine: the numbers around it mean the same as before
   state[f] = CLOSED;
-  for (int j = 0; j < adjN[f]; j++) changed(adj[f * 8 + j]);
-  for (int j = 0; j < adjN[t]; j++) changed(adj[t * 8 + j]);
+  for (int j = 0; j < adjN[f]; j++) changed(adj[f * NB + j]);
+  for (int j = 0; j < adjN[t]; j++) changed(adj[t * NB + j]);
 }
 /* Of 16 random stuck numbers take the one that the fewest mines keep from opening its neighbours: those in closed cells,
  * or with white mines (any sum can be 0) all around it. */
 static void repair() {
-  int best = 9, from = 0;
+  int best = NB + 1, from = 0;
   clean = 0; moves++;
   for (int i = 0; i < 16 && Q[STUCK].n;) {
-    int at = randBelow(Q[STUCK].n), k = Q[STUCK].a[at], n = 0, empty = 0, f[8];
+    int at = randBelow(Q[STUCK].n), k = Q[STUCK].a[at], n = 0, empty = 0, f[26];
     if (state[k] == OPEN) for (int j = 0; j < adjN[k]; j++) {
-      int a = adj[k * 8 + j];
+      int a = adj[k * NB + j];
       if (!mines[a]) empty |= state[a] == CLOSED;
       else if (hasWhite || state[a] == CLOSED) f[n++] = a;
     }
@@ -560,13 +577,13 @@ static void repair() {
     if (n < best) { best = n; from = f[randBelow(n)]; }
     i++;
   }
-  if (best < 9) return moveMine(from);
+  if (best <= NB) return moveMine(from);
   // the rest is closed off by mines: take one of those, if possible one that touches an opened cell as well
   int n = 0, *list = tr;                // free: no trace is written in this pass any more
   best = 0; work -= N >> 2;
   for (int k = 0; k < N; k++) if (mines[k]) {
     int closed = 0, open = 0;
-    for (int j = 0; j < adjN[k]; j++) { int a = adj[k * 8 + j]; if (state[a] == OPEN) open = 1; else if (!mines[a]) closed = 2; }
+    for (int j = 0; j < adjN[k]; j++) { int a = adj[k * NB + j]; if (state[a] == OPEN) open = 1; else if (!mines[a]) closed = 2; }
     if (!closed || closed + open < best) continue;
     if (closed + open > best) { best = closed + open; n = 0; }
     list[n++] = k;
@@ -587,28 +604,32 @@ static int genStep() {
 
 /* ---------- exported: one board attempt ---------- */
 static int *out;   // [ok, mines ptr, trace ptr, trace ints, mine cells at their cap, mine cells]
-static void setup(int w, int h) {
-  W = w; H = h; N = w * h;
+static void setup(int w, int h, int layer) {
+  W = w; H = h; N = w * h; L = layer > 0 && layer < h ? layer : h; NB = L < H ? 26 : 8;
   heapTop = (unsigned long)&__heap_base;
-  out = alloc<int>(6); mines = alloc<int>(N); adj = alloc<int>(N * 8); adjN = alloc<u8>(N);
+  out = alloc<int>(16); mines = alloc<int>(N); adj = alloc<int>(N * NB); adjN = alloc<u8>(N);
   buildAdj();
 }
 static void setupSub(int cells, int numbers) {      // room for a sub-problem of so many variables and constraints
-  sub = alloc<Con>(numbers); subConsVars = alloc<int>(numbers * 8); subVars = alloc<int>(cells);
+  sub = alloc<Con>(numbers); subConsVars = alloc<int>(numbers * NB); subVars = alloc<int>(cells);
   vmin = alloc<short>(cells); vmax = alloc<short>(cells);
-  dom = alloc<unsigned>(cells); decK = alloc<int>(cells); decV = alloc<int>(cells);
+  dom = alloc<unsigned>(cells); decK = alloc<int>(cells); decV = alloc<int>(cells); pinned = alloc<int>(cells);
 }
 static int *finish(int ok) {
   int cells = 0, maxCells = 0;
   for (int k = 0; k < N; k++) if (mines[k]) { cells++; if (mines[k] > 0 ? mines[k] == capB : -mines[k] == capW) maxCells++; }
+#ifdef STATS
+  out[6] = moves; out[7] = passes; out[8] = nLin; out[9] = dropped; out[10] = biggest;
+#endif
   out[0] = ok; out[1] = (int)(unsigned long)mines; out[2] = (int)(unsigned long)tr; out[3] = trLen; out[4] = maxCells; out[5] = cells;
   return out;
 }
 extern "C" {
 /* an attempt in pieces (main thread): attempt_begin(), then attempt_step() while they return null */
-EXPORT(attempt_begin) int *attempt_begin(int w, int h, int num_mines, int max_mines, int num_white, int max_white, int fx, int fy) {
-  setup(w, h);
-  setupSub(408, 408 * 8); subCell = alloc<int>(408 * 8);       // collect(): up to 400 cells and those of one more number
+EXPORT(attempt_begin) int *attempt_begin(int w, int h, int num_mines, int max_mines, int num_white, int max_white, int fx, int fy, int layer) {
+  setup(w, h, layer);
+  int most = imin(400 + NB, N) * NB;    // collect(): up to 400 cells and those of one more number
+  setupSub(400 + NB, most); subCell = alloc<int>(most);
   forbid = alloc<u8>(N); state = alloc<u8>(N); unk = alloc<u8>(N); around = alloc<u8>(N); inQ = alloc<u8>(N);
   need = alloc<int>(N); localId = alloc<int>(N); tr = alloc<int>(N * 2);
   for (int q = 0; q < 4; q++) Q[q].a = alloc<int>(N);
@@ -616,8 +637,12 @@ EXPORT(attempt_begin) int *attempt_begin(int w, int h, int num_mines, int max_mi
   capB = imax(1, maxB); capW = numW > 0 ? imax(0, maxW) : 0;
   hasWhite = capW > 0; classicMode = !hasWhite && capB == 1;
   first = fy * W + fx; wrong = moves = trLen = 0;
+#ifdef STATS
+  passes = nLin = dropped = biggest = 0;
+#endif
+  for (int j = -1; j < adjN[first]; j++) forbid[j < 0 ? first : adj[first * NB + j]] = 1;
+  placeable = L < H ? N - adjN[first] - 1 : N;
   initMines();
-  for (int j = -1; j < adjN[first]; j++) forbid[j < 0 ? first : adj[first * 8 + j]] = 1;
   for (int k = 0; k < N; k++) if (forbid[k] && mines[k]) {     // no mines in the first 3x3
     int t = freeCell();
     if (t < 0) return finish(0);
@@ -628,8 +653,8 @@ EXPORT(attempt_begin) int *attempt_begin(int w, int h, int num_mines, int max_mi
 }
 EXPORT(attempt_step) int *attempt_step() { int r = genStep(); return r == PENDING ? nullptr : finish(r); }
 /* the whole attempt at once (workers) */
-EXPORT(attempt) int *attempt(int w, int h, int num_mines, int max_mines, int num_white, int max_white, int fx, int fy) {
-  int *r = attempt_begin(w, h, num_mines, max_mines, num_white, max_white, fx, fy);
+EXPORT(attempt) int *attempt(int w, int h, int num_mines, int max_mines, int num_white, int max_white, int fx, int fy, int layer) {
+  int *r = attempt_begin(w, h, num_mines, max_mines, num_white, max_white, fx, fy, layer);
   while (!r) r = attempt_step();
   return r;
 }
@@ -639,7 +664,7 @@ EXPORT(attempt) int *attempt(int w, int h, int num_mines, int max_mines, int num
 static int sumIn[64 * 9 * 12], sumOut[128];
 EXPORT(summary_input) int *summary_input() { return sumIn; }
 EXPORT(summary) int *summary(int n, int nc, int cb, int cw) {
-  setup(32, 32); setupSub(N, N);
+  setup(32, 32, 0); setupSub(N, N);
   capB = cb; capW = cw; nSubVars = n; nSub = nc;
   for (int i = 0, p = 0, nv = 0; i < nc; i++) {
     int len = sumIn[p++], target = sumIn[p++], isAbs = sumIn[p++];

@@ -1,10 +1,10 @@
 // Port of Minefield.prototype.solveonestep. kind: 0 none, 1 open, 2 markMine.
 enum { O_TRUE0 = 1, O_U1ZERO, O_U1EXACT, O_RULEA, O_NEQU, O_CAP, O_SUBONE0, O_SUBONE, O_SUB0, O_SUBCAP,
-       O_GBOUNDS0, O_BOUNDS0, O_GBOUNDS, O_BOUNDS, O_GAC0, O_GAC, O_EXIST0, O_EXIST };
+       O_GBOUNDS0, O_BOUNDS0, O_GBOUNDS, O_BOUNDS, O_GAC0, O_GAC, O_EXIST0, O_EXIST, O_LINEAR0, O_LINEAR, O_ASSUME0, O_ASSUME };
 
 /* the constraints of the whole board, and its connected components */
 static Con *cons; static int nCons; static int *consVars, *vars, nVars, *varIdx, *smallIds, *stk;
-static int *gStart, *gList, *gFill, *compOf, *nodeOrder, *compStart; static int nComps;
+static int *gStart, *gList, *gFill, *compOf, *nodeOrder, *compStart, *consCell; static int nComps;   // consCell: the number behind a constraint
 static void splitComponents() {
   int nV = nVars, total = nVars + nCons;
   memset(gStart, 0, (total + 1) * sizeof(int));
@@ -48,13 +48,14 @@ static void buildSub(int c) {
 
 /* io = one_buffers(w,h): int near[N], flags[N], opened[N] (index y*w+x) */
 static int *ioNear, *ioFlags, *ioOpen; static int oneOut[5];
-extern "C" EXPORT(one_buffers) int *one_buffers(int w, int h) {
-  setup(w, h); setupSub(N, N);
+extern "C" EXPORT(one_buffers) int *one_buffers(int w, int h, int layer) {
+  setup(w, h, layer); setupSub(N, N);
   ioNear = alloc<int>(N * 3); ioFlags = ioNear + N; ioOpen = ioFlags + N;
-  cons = alloc<Con>(N); consVars = alloc<int>(N * 8); vars = alloc<int>(N); varIdx = alloc<int>(N); smallIds = alloc<int>(N);
+  cons = alloc<Con>(N); consVars = alloc<int>(N * NB); vars = alloc<int>(N); varIdx = alloc<int>(N); smallIds = alloc<int>(N);
   localId = alloc<int>(N); stk = alloc<int>(N * 9 + 16);
-  gStart = alloc<int>(2 * N + 2); gList = alloc<int>(16 * N + 2); gFill = alloc<int>(2 * N + 1);
+  gStart = alloc<int>(2 * N + 2); gList = alloc<int>(2 * NB * N + 2); gFill = alloc<int>(2 * N + 1);
   compOf = alloc<int>(2 * N + 1); nodeOrder = alloc<int>(2 * N + 1); compStart = alloc<int>(2 * N + 2);
+  consCell = alloc<int>(N); subCell = alloc<int>(N); state = alloc<u8>(N); inQ = alloc<u8>(N); need = alloc<int>(N);
   return ioNear;
 }
 static int *oneRes(int kind, int k, int reason, int val) {
@@ -228,9 +229,9 @@ extern "C" EXPORT(one_step) int *one_step(int cb, int cw, int num_white) {
   for (int k = 0; k < N; k++) {                                   // (A) true zeros
     if (!ioOpen[k] || ioNear[k] != 0) continue;
     int bad = 0;
-    for (int i = 0; i < adjN[k]; i++) if (ioFlags[adj[k * 8 + i]]) { bad = 1; break; }
+    for (int i = 0; i < adjN[k]; i++) if (ioFlags[adj[k * NB + i]]) { bad = 1; break; }
     if (bad) continue;
-    for (int i = 0; i < adjN[k]; i++) { int a = adj[k * 8 + i]; if (ioOpen[a] || ioFlags[a]) continue; return oneRes(1, a, O_TRUE0, 0); }
+    for (int i = 0; i < adjN[k]; i++) { int a = adj[k * NB + i]; if (ioOpen[a] || ioFlags[a]) continue; return oneRes(1, a, O_TRUE0, 0); }
   }
   nVars = 0; nCons = 0; int nv = 0;                               // (B) constraints
   memset(varIdx, 0xff, N * sizeof(int));
@@ -239,7 +240,7 @@ extern "C" EXPORT(one_step) int *one_step(int cb, int cw, int num_white) {
     int raw = ioNear[k]; if (raw == 0) continue;
     int target = raw == 1000 ? 0 : raw, isAbs = raw == 1000, absFixed = 0, off = nv;
     for (int i = 0; i < adjN[k]; i++) {
-      int a = adj[k * 8 + i];
+      int a = adj[k * NB + i];
       if (ioOpen[a]) continue;
       int f = ioFlags[a];
       if (f) { target -= f; absFixed += iabs(f); continue; }
@@ -247,7 +248,7 @@ extern "C" EXPORT(one_step) int *one_step(int cb, int cw, int num_white) {
       consVars[nv++] = varIdx[a];
     }
     if (isAbs && absFixed > 0) isAbs = 0;
-    if (nv > off || isAbs) cons[nCons++] = {off, nv - off, target, isAbs};
+    if (nv > off || isAbs) { consCell[nCons] = k; cons[nCons++] = {off, nv - off, target, isAbs}; }
   }
   if (!nVars || !nCons) return oneRes(0, 0, 0, 0);
   for (int ci = 0; ci < nCons; ci++) {                            // (2-1) single constraint
@@ -300,10 +301,25 @@ extern "C" EXPORT(one_step) int *one_step(int cb, int cw, int num_white) {
     }
   }
   {                                                              // (2-3) bounds
-    shrinkBounds(nVars, cons, nCons, consVars, hw ? -cw : 0, cb, 1);
-    int best = -1, bv = 0;
-    for (int id = 0; id < nVars; id++) if (vmin[id] == vmax[id] && (best < 0 || vars[id] < best)) { best = vars[id]; bv = vmin[id]; }
+    int best = -1, bv = 0, ok = shrinkBounds(nVars, cons, nCons, consVars, hw ? -cw : 0, cb, 1);
+    for (int id = 0; ok && id < nVars; id++) if (vmin[id] == vmax[id] && (best < 0 || vars[id] < best)) { best = vars[id]; bv = vmin[id]; }
     if (best >= 0) return bv == 0 ? oneRes(1, best, hw ? O_GBOUNDS0 : O_BOUNDS0, 0) : oneRes(2, best, hw ? O_GBOUNDS : O_BOUNDS, bv);
+  }
+  if (L < H) {                                                   // (2-4) 3D: nearby numbers subtracted from each other
+    for (int k = 0; k < N; k++) state[k] = ioOpen[k] || ioFlags[k] ? KNOWN : CLOSED;
+    for (int ci = 0; ci < nCons; ci++) { state[consCell[ci]] = OPEN; need[consCell[ci]] = cons[ci].target; }
+    for (int assume = 0; assume < 2; assume++) {
+      memset(inQ, 0, N);
+      for (int ci = 0; ci < nCons; ci++) {
+        if (inQ[consCell[ci]] & EXAMINED) continue;
+        int all = collect(consCell[ci], 400), best = -1, bv = 0;
+        if (linearPinned(hw ? -cw : 0, cb, assume)) {
+          for (int i = 0; i < nSubVars; i++) if (pinned[i] != UNKNOWN && (best < 0 || subVars[i] < best)) { best = subVars[i]; bv = pinned[i]; }
+          return bv == 0 ? oneRes(1, best, assume ? O_ASSUME0 : O_LINEAR0, 0) : oneRes(2, best, assume ? O_ASSUME : O_LINEAR, bv);
+        }
+        for (int i = 0; i < (all ? nSub : (nSub + 2) / 3); i++) inQ[subCell[i]] |= EXAMINED;
+      }
+    }
   }
   {                                                              // (3) per component: GAC, then every arrangement
     int lw = hw ? cw : 0, best = -1, bv = 0;
@@ -318,7 +334,7 @@ extern "C" EXPORT(one_step) int *one_step(int cb, int cw, int num_white) {
           if (nSubVars > 48) continue;
           if (enforceGAC(nSubVars, sub, nSub, subConsVars, cb, lw) < 0) { broken[i] = 1; continue; }
           for (int d = 0; d < nDec; d++) if (best < 0 || subVars[decK[d]] < best) { best = subVars[decK[d]]; bv = decV[d]; }
-        } else {
+        } else if (L == H || nSubVars <= 48) {                   // 3D: too many cells for this search
           unsigned long save = heapTop;
           int value, v = exactPinned(best, &value);
           if (v >= 0) { best = subVars[v]; bv = value; }
