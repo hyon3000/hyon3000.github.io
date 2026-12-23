@@ -728,7 +728,7 @@ __threeD.lastInit = {
                   onclick="return runMenu(() => {execute(30, 16, 240, 6, 100, 6, 2);setActiveDifficulty(12);  });"><a
                     href="#">　음수 고급</a></li>
                 <li class="menu13"
-                  onclick="return runMenu(() => {execute(118, 58, 1412, 1, 0, 0, 0);setActiveDifficulty(13);  });"><a
+                  onclick="return runMenu(() => {execute(118, 58, 1412, 1, 0, 0, 2);setActiveDifficulty(13);  });"><a
                     href="#">　대형</a></li>
                 <li class="menu14"
                   onclick="return runMenu(() => {execute(640, 480, 63300, 1, 0, 0, 0);setActiveDifficulty(14);  });"><a
@@ -1126,9 +1126,8 @@ __threeD.lastInit = {
       </li>
       <li><strong>찍기 패턴 발생 차단</strong> 모드 성능 주의:
         <ul>
-          <li>음수지뢰가 있으면 매우 느립니다. (중급 크기의 판 이상에서 비권장)</li>
-          <li>1칸당 최대 지뢰 수가 4 이상이면 매우 느립니다.</li>
-          <li>대형 이상의 큰 판에서는 매우 느립니다.</li>
+          <li>음수지뢰가 있는 대형 크기의 판에서는 매우 느립니다.</li>
+          <li>초대형 이상의 큰 판에서는 매우 느립니다.</li>
           <li>해당 모드는 “찍기 없는 풀이 순서”를 항상 보장합니다.</li>
         </ul>
       </li>
@@ -1206,7 +1205,7 @@ window.fireConsole = function (id) { var b = document.getElementById(id); if (b)
   <script src="jquery.mswin.menu.js"></script>
   <script src="mine-wasm.js?v=2"></script>
   <script src="mine-engine.js?v=2"></script>
-  <script src="mine.js?v=2"></script>
+  <script src="mine.js?v=3"></script>
   <script>
         function isKorean() {
       var lang = (navigator.language || navigator.userLanguage || "").toLowerCase();
@@ -2282,9 +2281,8 @@ updateWindowTitle();
               .replace(/복수해가 .*?수정합니다<\/li>/, 'If multiple solutions exist and a guess situation occurs, and you click a mine cell without contradicting revealed info, the board will be modified so that there is no mine in that cell.</li>')
               .replace(/하지만 무제한 구제는 난이도를 심각하게 낮춥니다<\/li>/, 'However, unlimited rescues significantly reduce the difficulty.</li>')
               .replace(/<li><strong>찍기 패턴 발생 차단<\/strong> 모드 성능 주의:/, '<li><strong>Strict no-guess</strong> mode performance caveats:')
-              .replace(/음수지뢰가 있으면 매우 느립니다.*?<\/li>/, 'Very slow when anti-mines are used (not recommended for ≥ Intermediate).</li>')
-              .replace(/1칸당 최대 지뢰 수가 4 이상이면 매우 느립니다\.<\/li>/, 'Very slow if max mines per cell ≥ 4.</li>')
-              .replace(/대형 이상의 큰 판에서는 매우 느립니다\.<\/li>/, 'Very slow on large boards (≥ Large).</li>')
+              .replace(/음수지뢰가 있는 대형 크기의 판에서는 매우 느립니다\.<\/li>/, 'Very slow on Large-size boards with anti-mines.</li>')
+              .replace(/초대형 이상의 큰 판에서는 매우 느립니다\.<\/li>/, 'Very slow on very large boards (≥ XLarge).</li>')
               .replace(/해당 모드는 “찍기 없는 풀이 순서”를 항상 보장합니다\.<\/li>/, 'This mode guarantees a guess-free solution order.</li>')
               .replace(/도움말/, 'Help')
               .replace(/난이도는 게임에서 선택하세요.\\n?표시는 옵션에서 토글합니다./, 'Select difficulty in-game.\\nToggle question marks in options.');

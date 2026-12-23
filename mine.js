@@ -4,6 +4,12 @@
 
   var NOPICK_TIME_BUDGET = 5000;   // ms
   var NOPICK_MAX_ADDITIONAL = 10;  // further successful boards to compare after the first one
+  /* 지뢰칸이 모두 최대 개수일 수밖에 없는 판(칸당 검은 지뢰 1개, 흰 지뢰 0~1개)은 품질(evaluateBoardQuality)이 늘 같아서
+   * 더 만들어 비교해도 첫 판이 그대로 뽑힌다. 그런 판은 추가로 만들지 않는다. */
+  function additionalBoards(field) {
+    const oneBlack = (field.max_mines | 0) <= 1, oneWhite = (field.num_mines_white | 0) <= 0 || (field.max_mines_white | 0) <= 1;
+    return oneBlack && oneWhite ? 0 : NOPICK_MAX_ADDITIONAL;
+  }
   // 생성 엔진 (mine-wasm.js, mine-engine.js): WASM 워커 → WASM 분할 → JS 워커 → JS 분할 순으로 되는 것을 사용
   var engineInstance;
   function getEngine() {
@@ -3074,7 +3080,7 @@ Minefield.prototype._detachDelegatedEvents = function () {
       if (firstBoardTime < GENERATION_TIME_BUDGET) {
         const remainingTime = GENERATION_TIME_BUDGET - firstBoardTime;
         const additionalDeadline = Date.now() + remainingTime;
-        const MAX_ADDITIONAL_ATTEMPTS = NOPICK_MAX_ADDITIONAL; // 최대 추가 시도 횟수 제한
+        const MAX_ADDITIONAL_ATTEMPTS = additionalBoards(this); // 최대 추가 시도 횟수 제한
         
         let additionalAttempts = 0;
         let successfulAttempts = 0;
@@ -3301,7 +3307,7 @@ Minefield.prototype._detachDelegatedEvents = function () {
       return {
         w: this.columns, h: this.rows, black: this.num_mines, maxBlack: this.max_mines,
         white: this.num_mines_white, maxWhite: this.max_mines_white, x: x, y: y,
-        budget: NOPICK_TIME_BUDGET, maxExtra: NOPICK_MAX_ADDITIONAL
+        budget: NOPICK_TIME_BUDGET, maxExtra: additionalBoards(this)
       };
     };
 
