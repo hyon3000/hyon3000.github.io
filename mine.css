@@ -1276,3 +1276,12 @@ table.minetable td.flag0pressed {
    background-image: url(mine.png);
    background-position: -144px -96px;
 }
+
+/* 우클릭하는 칸(mine.js 가 data-right 로 표시)은 :active 여도 눌리지 않은 모양 그대로 */
+table.minetable td[data-right]:not([class]):active {
+   background-position: 0px -16px;
+}
+
+table.minetable td[data-right].flag-0:active {
+   background-position: -144px -16px;
+}

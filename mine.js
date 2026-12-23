@@ -786,6 +786,14 @@ Minefield.prototype._attachDelegatedEvents = function () {
   // ★ [추가됨] 우클릭 딜레이 처리를 위한 타이머 변수
   var rightClickTimer = null;
 
+  // 우클릭은 칸을 누르지 않는다. 그런데 Chrome 은 어느 버튼으로 눌러도 :active 를 거니, 그 칸에 표시해 mine.css 가 뗀 모양을 그리게 한다
+  var rightTd = null;
+  function markRight(td) {
+    if (rightTd) rightTd.removeAttribute('data-right');
+    rightTd = td;
+    if (td) td.setAttribute('data-right', '');
+  }
+
   // --- 터치 관련 상태 ---
   var touchTimer = null;
   var lastTapTime = 0;
@@ -810,6 +818,15 @@ Minefield.prototype._attachDelegatedEvents = function () {
     var pos = getXYFrom(td);
     var x = pos[0], y = pos[1];
     if (Number.isNaN(x)) return;
+
+    // 판 밖에서 뗀 버튼은 mouseup 이 판에 오지 않는다. 이 버튼 말고 지금 실제로 눌려 있는 것만 남긴다
+    var held = e.buttons & ~[1, 4, 2][e.button];
+    if (!(held & 1)) leftDown = shiftMidDown = false;
+    if (!(held & 2)) rightDown = false;
+    if (!(held & 4)) midDown = false;
+    if (!leftDown && !midAnyDown()) chordConsumed = false;
+
+    markRight(e.button === 2 && !leftDown && !midAnyDown() ? td : null);
 
     // 버튼 상태 업데이트
     // ★ Shift+좌클릭을 "중클릭처럼" 처리하는 것은
@@ -859,10 +876,8 @@ Minefield.prototype._attachDelegatedEvents = function () {
 
     // 3. Chording 조건 체크
     var bits = stateBits();
-    if (((bits & 1) && (bits & 2)) || (bits & 4)) {
-      isChording = true;
-      self.preview_chord(x, y);
-    }
+    isChording = (bits & 3) === 3 || (bits & 4) !== 0;
+    if (isChording) self.preview_chord(x, y);
 
     self.on_down(x, y, e.button === 2);
   };
@@ -930,6 +945,7 @@ if (chordConsumed && !leftDown && !midAnyDown()) {
 
     touchStartPos = [x, y];
     isLongPress = false;
+    markRight(null);
 
     // ★ 처음 터치한 화면 좌표 저장 (드래그 감지용)
     var t = e.touches[0];
