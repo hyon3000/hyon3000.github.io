@@ -4,7 +4,6 @@
 
   var NOPICK_TIME_BUDGET = 5000;   // ms
   var NOPICK_MAX_ADDITIONAL = 10;  // further successful boards to compare after the first one
-
   // 생성 엔진 (mine-wasm.js, mine-engine.js): WASM 워커 → WASM 분할 → JS 워커 → JS 분할 순으로 되는 것을 사용
   var engineInstance;
   function getEngine() {
@@ -17,6 +16,152 @@
       } catch (e) { console.warn("[mine] generation engine unavailable:", e.message); }
     }
     return engineInstance;
+  }
+
+  /* ----- 생성기와 solveonestep 이 함께 쓰는 추론 도구 ----- */
+  // 연결요소로 쪼개기(변수-제약 이분그래프)
+  function splitComponents(vars, cons) {
+    const nV = vars.length, nC = cons.length;
+    const adj = Array.from({ length: nV + nC }, () => []);
+    for (let ci = 0; ci < nC; ci++) {
+      const vs = cons[ci].vars;
+      for (let k = 0; k < vs.length; k++) {
+        const v = vs[k];
+        adj[v].push(nV + ci);
+        adj[nV + ci].push(v);
+      }
+    }
+    const comp = new Int32Array(nV + nC).fill(-1);
+    const comps = [];
+    let id = 0;
+    for (let s = 0; s < comp.length; s++) {
+      if (comp[s] !== -1) continue;
+      const q = [s]; comp[s] = id; const nodes = [s];
+      while (q.length) {
+        const u = q.pop();
+        const au = adj[u];
+        for (let i = 0; i < au.length; i++) {
+          const w = au[i];
+          if (comp[w] !== -1) continue;
+          comp[w] = id; q.push(w); nodes.push(w);
+        }
+      }
+      const vIdx = [], cIdx = [];
+      for (const u of nodes) {
+        if (u < nV) vIdx.push(u);
+        else cIdx.push(u - nV);
+      }
+      comps.push({ vIdx, cIdx });
+      id++;
+    }
+    return comps;
+  }
+
+  /* 한 구역에서 가능한 모든 배치에 걸쳐 값이 하나뿐인 변수를 wanted 순서로 찾아 첫 번째를 { v, val } 로 준다(없으면 null).
+   * 변수에서 가까운 제약부터 EXACT_NEAR 개씩 넓혀 가며, 그 제약들만으로 불가능한 값을 지운다. 일부 제약만 보아도
+   * 불가능한 값은 정말 불가능하므로 하나만 남으면 확정이다. lo/hi: 변수마다 이미 아는 값의 범위 */
+  var EXACT_NEAR = [6, 12, 20, 30, 50], EXACT_TRY = 10000, EXACT_NODES = 5000000;
+  function exactPinned(n, allCons, lo, hi, wanted) {
+    const seen = new Set(), cons = allCons.filter(c => {   // 같은 제약은 하나만
+      const k = c.vars + "|" + c.target + "|" + c.isAbs;
+      return !seen.has(k) && !!seen.add(k);
+    });
+    const nc = cons.length, of = Array.from({ length: n }, () => []);
+    for (let c = 0; c < nc; c++) for (const v of cons[c].vars) of[v].push(c);
+    const farthest = EXACT_NEAR[EXACT_NEAR.length - 1];
+    let nodes = 0;
+
+    /* use 의 제약만 지키면서 변수 v 가 가질 수 있는 values. 가능한 값이 둘 나오면 나머지는 보지 않고 남긴다. */
+    function possibleValues(v, values, use) {
+      const inUse = new Uint8Array(nc); for (const c of use) inUse[c] = 1;
+      // 묶음: v 하나, 그리고 use 의 같은 제약들에만 닿는 변수들은 합만 중요하므로 하나로 센다
+      const touch = [], gLo = [], gHi = [], pos = [], neg = [], both = [], byKey = new Map(), isLocal = new Uint8Array(n);
+      const join = u => {
+        if (isLocal[u]) return;
+        isLocal[u] = 1;
+        const t = of[u].filter(c => inUse[c]), key = t.join();
+        let g = byKey.get(key);
+        if (g === undefined) {
+          g = touch.length; if (u !== v) byKey.set(key, g);
+          touch.push(t); gLo.push(0); gHi.push(0); pos.push(0); neg.push(0); both.push(0);
+        }
+        gLo[g] += lo[u]; gHi[g] += hi[u];
+        if (hi[u] > 0) pos[g]++; if (lo[u] < 0) neg[g]++; if (hi[u] > 0 && lo[u] < 0) both[g]++;
+      };
+      join(v);
+      for (const c of use) for (const u of cons[c].vars) join(u);
+      const m = touch.length;
+      // 합이 0 이어도 0 이 아닌 칸이 있을 수 있는 묶음(+a 와 -a): 서로 다른 두 변수가 양수와 음수가 될 수 있을 때
+      const mixed = touch.map((_, g) => pos[g] > 0 && neg[g] > 0 && !(pos[g] === 1 && neg[g] === 1 && both[g] === 1));
+      // 순서: v 부터, 열려 있는 제약이 늘 적도록 (새로 여는 제약은 적게, 끝내는 제약은 많게, 같으면 앞의 묶음)
+      const size = new Int32Array(nc); for (const t of touch) for (const c of t) size[c]++;
+      const left = size.slice(), started = new Uint8Array(nc), used = new Uint8Array(m), order = [], active = [];
+      for (let p = 0; p < m; p++) {
+        active.push(use.filter(c => started[c] && left[c]));
+        let best = p ? -1 : 0, bs = 0;
+        for (let i = 0; p && i < m; i++) {
+          if (used[i]) continue;
+          let s = 0;
+          for (const c of touch[i]) { if (!started[c]) s += 16; if (left[c] === 1) s -= 17; }
+          if (best < 0 || s < bs) { best = i; bs = s; }
+        }
+        used[best] = 1; order.push(best);
+        for (const c of touch[best]) { started[c] = 1; left[c]--; }
+      }
+      const need = cons.map(c => c.target), unk = size.slice(), nonzero = new Int32Array(nc);
+      const restLo = cons.map(c => c.vars.reduce((t, u) => t + lo[u], 0)), restHi = cons.map(c => c.vars.reduce((t, u) => t + hi[u], 0));
+      const failed = Array.from({ length: m }, () => new Set());   // 남은 제약이 같으면 같은 상황: 불가능한 상황을 기억
+      let tries = 0, only = 0;
+      function rec(p) {                    // 1 배치가 있음, 0 불가능, -1 포기
+        if (p === m) return 1;
+        if (++tries > EXACT_TRY) return -1;
+        let key = "";
+        for (const c of active[p]) key += need[c] + (cons[c].isAbs && nonzero[c] ? "+," : ",");
+        if (p && failed[p].has(key)) return 0;
+        const g = order[p], list = touch[g];
+        let from = gLo[g], to = gHi[g], no0 = false, r = 0;
+        for (const c of list) {
+          restLo[c] -= gLo[g]; restHi[c] -= gHi[g]; unk[c]--;
+          from = Math.max(from, need[c] - restHi[c]); to = Math.min(to, need[c] - restLo[c]);
+          if (!unk[c] && cons[c].isAbs && !nonzero[c]) no0 = true;
+        }
+        const mid = (from + to) >> 1;      // 가운데 값부터: 남은 제약에 여유가 많아 배치를 빨리 찾는다
+        for (let i = 0; i <= to - from && !r; i++) {
+          const x = i & 1 ? mid + ((i + 1) >> 1) : mid - (i >> 1);
+          const z = x || mixed[g] ? 1 : 0;
+          if ((no0 && !z) || (!p && x !== only)) continue;
+          for (const c of list) { need[c] -= x; nonzero[c] += z; }
+          r = rec(p + 1);
+          for (const c of list) { need[c] += x; nonzero[c] -= z; }
+        }
+        for (const c of list) { restLo[c] += gLo[g]; restHi[c] += gHi[g]; unk[c]++; }
+        if (!r && p) failed[p].add(key);
+        return r;
+      }
+      const kept = [];
+      for (let i = 0; i < values.length; i++) {
+        if (kept.length < 2 && tries <= EXACT_TRY) { only = values[i]; if (!rec(0)) continue; }
+        kept.push(values[i]);
+      }
+      nodes += tries;
+      return kept;
+    }
+
+    for (const v of wanted) {
+      if (nodes > EXACT_NODES) return null;
+      const near = of[v].slice(), inNear = new Uint8Array(nc); for (const c of near) inNear[c] = 1;
+      for (let i = 0; i < near.length && near.length < farthest; i++)
+        for (const u of cons[near[i]].vars) for (const c of of[u]) if (!inNear[c]) { inNear[c] = 1; near.push(c); }
+      const mid = (lo[v] + hi[v]) >> 1;
+      let values = [];
+      for (let i = 0; i <= hi[v] - lo[v]; i++) values.push(i & 1 ? mid + ((i + 1) >> 1) : mid - (i >> 1));
+      for (const size of EXACT_NEAR) {
+        values = possibleValues(v, values, near.slice(0, size));
+        if (values.length < 2 || near.length <= size) break;
+      }
+      if (values.length === 1) return { v: v, val: values[0] };
+    }
+    return null;
   }
 
   /* 자바스크립트 생성기의 탐색 하나. 화면과 무관한 별도 Minefield 위에서 돌므로 중간에 취소해도 게임판은 그대로다.
@@ -40,8 +185,7 @@
             if (!s.done) return null;
             var board = s.value;
             return {
-              ok: !!board, board: board, quality: board ? board.quality : 0,
-              annealed: !!field.opened[cfg.x][cfg.y], pending: field.mineMovePendingRollback
+              ok: !!board, board: board, quality: board ? board.quality : 0
             };
           }
         };
@@ -77,7 +221,6 @@
       this.num_flags_white = 0;
       
       // ★ 지뢰 이동 시 롤백 필요 스텝 추적
-      this.mineMovePendingRollback = -1;
       this._buildGen = 0;
     }
 
@@ -1955,7 +2098,7 @@ Minefield.prototype._detachDelegatedEvents = function () {
     };
 
     /* 판 크기·지뢰 설정에 묶인 생성기를 만든다. 반환값(firstX, firstY) 는 시도 하나를 하는 제너레이터:
-     * 풀이 중간과 어닐링 한 번마다 yield 하고, 끝나면 보드(실패면 null)를 return 한다. */
+     * 풀이 중간과 지뢰를 옮길 때마다 yield 하고, 끝나면 보드(실패면 null)를 return 한다. */
     Minefield.prototype._nopickGenerator = function () {
       const hasWhites = ((this.num_mines_white | 0) > 0);  // 흰지뢰 존재 여부
       const W = this.columns | 0, H = this.rows | 0;
@@ -2415,44 +2558,6 @@ Minefield.prototype._detachDelegatedEvents = function () {
 
 
 
-        // 연결요소로 쪼개기(변수-제약 이분그래프)
-        const splitComponents = (vars, cons) => {
-          const nV = vars.length, nC = cons.length;
-          const adj = Array.from({ length: nV + nC }, () => []);
-          for (let ci = 0; ci < nC; ci++) {
-            const vs = cons[ci].vars;
-            for (let k = 0; k < vs.length; k++) {
-              const v = vs[k];
-              adj[v].push(nV + ci);
-              adj[nV + ci].push(v);
-            }
-          }
-          const comp = new Int32Array(nV + nC).fill(-1);
-          const comps = [];
-          let id = 0;
-          for (let s = 0; s < comp.length; s++) {
-            if (comp[s] !== -1) continue;
-            const q = [s]; comp[s] = id; const nodes = [s];
-            while (q.length) {
-              const u = q.pop();
-              const au = adj[u];
-              for (let i = 0; i < au.length; i++) {
-                const w = au[i];
-                if (comp[w] !== -1) continue;
-                comp[w] = id; q.push(w); nodes.push(w);
-              }
-            }
-            const vIdx = [], cIdx = [];
-            for (const u of nodes) {
-              if (u < nV) vIdx.push(u);
-              else cIdx.push(u - nV);
-            }
-            comps.push({ vIdx, cIdx });
-            id++;
-          }
-          return comps;
-        };
-
         // 컴포넌트 키
         function _fastHashInt(h, x) { // 32-bit mix
           h ^= x + 0x9e3779b9 + ((h << 6) >>> 0) + (h >>> 2);
@@ -2502,7 +2607,7 @@ Minefield.prototype._detachDelegatedEvents = function () {
 
         // 존재성 요약(컴포의 모든 변수에 대해 -1/0/+1)
         function summarizeComponentBounds(subVars, subCons, capB, capW) {
-          // 결과는 제약과 용량만으로 정해지고, 어닐링 중에는 같은 컴포넌트가 반복되므로 기억해 둔다
+          // 결과는 제약과 용량만으로 정해지고, 판을 고쳐 가며 다시 푸는 동안 같은 컴포넌트가 반복되므로 기억해 둔다
           const memo = this.memo, memoKey = memo && JSON.stringify([subVars.length, capB, capW, subCons]);
           if (memo && memo.has(memoKey)) return memo.get(memoKey);
           // 값 범위 [-capW .. capB] 를 연결도 높은 변수부터 깊이 우선으로 훑는다. 한 번의 탐색으로
@@ -2793,293 +2898,49 @@ Minefield.prototype._detachDelegatedEvents = function () {
         return { ok: false, opened: opened };
       }
 
-      // ====== 게임 상태 저장/복원 함수들 ======
-      const saveGameState = () => {
-        return {
-          mines: JSON.parse(JSON.stringify(this.mines)),
-          near_mines: JSON.parse(JSON.stringify(this.near_mines)),
-          _near_black: JSON.parse(JSON.stringify(this._near_black)),
-          _near_white: JSON.parse(JSON.stringify(this._near_white)),
-          opened: this.opened ? JSON.parse(JSON.stringify(this.opened)) : null,
-          mine_sweeper_game_board: this.mine_sweeper_game_board ? JSON.parse(JSON.stringify(this.mine_sweeper_game_board)) : null,
-          traceLength: Trace.length,
-          mineMovePendingRollback: this.mineMovePendingRollback
-        };
-      };
-
-      const restoreGameState = (state) => {
-        this.mines = state.mines;
-        this.near_mines = state.near_mines;
-        this._near_black = state._near_black;
-        this._near_white = state._near_white;
-        if (state.opened) this.opened = state.opened;
-        if (state.mine_sweeper_game_board) this.mine_sweeper_game_board = state.mine_sweeper_game_board;
-        Trace.length = state.traceLength; // Trace를 이전 상태로 되돌림
-        this.mineMovePendingRollback = state.mineMovePendingRollback || -1;
-      };
-
-      // ====== 지뢰 이동 시 영향받는 공개 칸들의 열린 스텝을 찾는 함수 ======
-      const findEarliestStepForAffectedCells = (fromX, fromY, toX, toY, openedCells) => {
-        const W = this.columns, H = this.rows;
-        
-        // 1. 지뢰가 있던 위치들 + 옮긴 뒤 지뢰가 있는 위치들
-        const affectedPositions = new Set();
-        affectedPositions.add(fromX + ',' + fromY);
-        affectedPositions.add(toX + ',' + toY);
-        
-        // 2. 1의 위치에 인접한 칸들 중 솔버가 열어본 칸들을 찾고, 
-        // 3. 숫자가 실제로 바뀌는 칸들만 필터링
-        const affectedCells = [];
-        
-        // fromX, fromY 주변 검사 (지뢰가 사라지므로 주변 숫자가 감소)
-        for (let dy = -1; dy <= 1; dy++) {
-          for (let dx = -1; dx <= 1; dx++) {
-            const nx = fromX + dx, ny = fromY + dy;
-            if (nx >= 0 && nx < W && ny >= 0 && ny < H) {
-              const index = ny * W + nx;
-              if (openedCells[index]) {
-                // 이 칸의 숫자가 실제로 바뀌는지 확인 (fromX, fromY에 있던 지뢰의 영향)
-                const mineValue = this.mines[fromX][fromY] | 0;
-                if (mineValue !== 0) {
-                  affectedCells.push(nx + ',' + ny);
-                }
-              }
-            }
-          }
-        }
-        
-        // toX, toY 주변 검사 (지뢰가 생기므로 주변 숫자가 증가)
-        for (let dy = -1; dy <= 1; dy++) {
-          for (let dx = -1; dx <= 1; dx++) {
-            const nx = toX + dx, ny = toY + dy;
-            if (nx >= 0 && nx < W && ny >= 0 && ny < H) {
-              const index = ny * W + nx;
-              if (openedCells[index]) {
-                // 이 칸의 숫자가 실제로 바뀌는지 확인 (toX, toY로 옮겨질 지뢰의 영향)
-                const mineValue = this.mines[fromX][fromY] | 0;
-                if (mineValue !== 0) {
-                  const cellKey = nx + ',' + ny;
-                  if (!affectedCells.includes(cellKey)) {
-                    affectedCells.push(cellKey);
-                  }
-                }
-              }
-            }
-          }
-        }
-        
-        // 4. Trace에서 해당 칸들이 언제 열렸는지 확인해 가장 이른 스텝 찾기
-        let earliestStep = Infinity;
-        
-        for (let i = 0; i < Trace.length; i++) {
-          const traceItem = Trace[i];
-          if (!traceItem || typeof traceItem !== 'object') continue;
-          
-          if (traceItem.kind === 'open' || 
-              (traceItem.kind === 'ruleA' && traceItem.cells) ||
-              (traceItem.kind === 'subset' && traceItem.open)) {
-            
-            let cellsToCheck = [];
-            if (traceItem.kind === 'open') {
-              cellsToCheck = [traceItem];
-            } else if (traceItem.kind === 'ruleA' && Array.isArray(traceItem.cells)) {
-              cellsToCheck = traceItem.cells;
-            } else if (traceItem.kind === 'subset' && Array.isArray(traceItem.open)) {
-              cellsToCheck = traceItem.open;
-            }
-            
-            for (const cell of cellsToCheck) {
-              if (cell && typeof cell === 'object' && 
-                  typeof cell.x === 'number' && typeof cell.y === 'number') {
-                const cellKey = cell.x + ',' + cell.y;
-                if (affectedCells.includes(cellKey)) {
-                  earliestStep = Math.min(earliestStep, i);
-                  break;
-                }
-              }
-            }
-          }
-        }
-        
-        return earliestStep < Infinity ? earliestStep : -1;
-      };
-
-      // ====== 안전한 지뢰 이동 함수 (개선된 버전) ======
-      const annealingMoveMines = (openedCells, numMoves = 3) => {
-        const W = this.columns, H = this.rows;
-        let moveCount = 0;
-        
-        // 공개된 셀들 매핑
-        const isOpened = this.new_table();
-        for (let i = 0; i < openedCells.length; i++) {
-          if (openedCells[i]) {
-            const x = i % W, y = Math.floor(i / W);
-            isOpened[x][y] = true;
-          }
-        }
-
-        // 안전한 지뢰 이동 시도
-        for (let attempt = 0; attempt < numMoves * 10 && moveCount < numMoves; attempt++) {
-          // 이동할 지뢰가 있는 칸 선택 (공개되지 않은 칸 중에서)
-          const fromCandidates = [];
-          for (let y = 0; y < H; y++) {
-            for (let x = 0; x < W; x++) {
-              if (!isOpened[x][y] && (this.mines[x][y] | 0) !== 0) {
-                fromCandidates.push([x, y]);
-              }
-            }
-          }
-          
-          if (fromCandidates.length === 0) break;
-          
-          // 이동 대상 칸 선택 (공개되지 않고 지뢰가 없는 칸)
-          const toCandidates = [];
-          for (let y = 0; y < H; y++) {
-            for (let x = 0; x < W; x++) {
-              if (!isOpened[x][y] && (this.mines[x][y] | 0) === 0) {
-                toCandidates.push([x, y]);
-              }
-            }
-          }
-          
-          if (toCandidates.length === 0) break;
-
-          // 무작위 선택
-          const fromIdx = Math.floor(Math.random() * fromCandidates.length);
-          const toIdx = Math.floor(Math.random() * toCandidates.length);
-          const [fromX, fromY] = fromCandidates[fromIdx];
-          const [toX, toY] = toCandidates[toIdx];
-          
-          // 지뢰 이동 전에 영향받는 칸들의 가장 이른 스텝 확인
-          const earliestStep = findEarliestStepForAffectedCells(fromX, fromY, toX, toY, openedCells);
-          
-          // 영향받는 공개 칸이 있다면 해당 스텝으로 되돌려야 함
-          if (earliestStep >= 0) {
-            // 가장 이른 스텝으로 Trace를 되돌림 (실제로는 이후 로직에서 처리)
-            // 여기서는 이동 가능 여부만 판단하고, 실제 되돌리기는 호출부에서 처리
-            this.mineMovePendingRollback = earliestStep;
-          }
-          
-          // 지뢰 이동
-          const mineValue = this.mines[fromX][fromY];
-          this.mines[fromX][fromY] = 0;
-          this.mines[toX][toY] = mineValue;
-          
-          moveCount++;
-        }
-        
-        // near_mines 재계산
-        rebuildParts();
-        return moveCount;
-      };
-
-      // ====== 시뮬레이티드 어닐링을 포함한 솔빙 시도 ======
-      const attemptSolveWithAnnealing = function* (firstX, firstY) {
-        const deadline = Date.now() + 2000;
-        let result = yield* solveNoGuessFast.call(this, firstX, firstY, deadline);
-        
+      // ====== 언덕 오르기 ======
+      // 풀이가 막히면, 막힌 경계의 지뢰를 판 아무 데로나 옮기고 처음부터 다시 풀어, 열린 칸이 (거의) 줄지 않을 때만 받아들인다.
+      // 끝까지 열리면 추측 없이 풀리는 판이다.
+      const CLIMB_ROUNDS = 3000;
+      const climbMines = function* (firstX, firstY) {
+        const W = this.columns, H = this.rows, N = W * H, mines = this.mines;
+        const near = [];                   // 칸 번호 y*W+x -> 이웃 칸 번호
+        for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) near.push(this.near_positions(x, y).map(([ax, ay]) => ay * W + ax));
+        const mineAt = k => mines[k % W][(k / W) | 0];
+        const nearFirst = k => Math.abs(k % W - firstX) <= 1 && Math.abs(((k / W) | 0) - firstY) <= 1;
+        const count = o => { let c = 0; if (o) for (let k = 0; k < N; k++) if (o[k]) c++; return c; };
+        const below = n => Math.floor(Math.random() * n);
+        let result = yield* solveNoGuessFast.call(this, firstX, firstY, Date.now() + 2000);
         if (result.ok) return result;
-
-        // 지뢰 밀도에 따른 어닐링 시도 수 계산
-        const W = this.columns, H = this.rows;
-        const maxPossibleMines = W * H; // 가능한 최대 지뢰 수 (검은지뢰와 흰지뢰는 같은칸에 있을수없음)
-        
-        // 현재 지뢰 수 합계 계산
-        let currentMineCount = 0;
-        let hasWhiteMines = false;
-        for (let y = 0; y < H; y++) {
-          for (let x = 0; x < W; x++) {
-            const mineValue = this.mines[x][y] | 0;
-            if (mineValue !== 0) {
-              currentMineCount++;
-              if (mineValue < 0) hasWhiteMines = true;
+        let opened = result.opened || new Uint8Array(N), best = count(opened);
+        for (let round = 0; round < CLIMB_ROUNDS; round++) {
+          yield;
+          const moved = [];
+          for (let i = Math.random() < 0.3 ? 2 : 1; i > 0; i--) {
+            const edge = Math.random() < 0.7;     // 막힌 경계: 열린 칸과 안 열린 빈칸에 모두 닿은 지뢰
+            let from = [], all = [];
+            for (let k = 0; k < N; k++) {
+              if (!mineAt(k)) continue;
+              all.push(k);
+              if (edge && near[k].some(a => opened[a]) && near[k].some(a => !opened[a] && !mineAt(a))) from.push(k);
             }
+            if (!from.length) from = all;
+            const f = from[below(from.length)];
+            let t = -1;
+            for (let q = 0; q < 20 && t < 0; q++) { const k = below(N); if (!mineAt(k) && !nearFirst(k)) t = k; }
+            if (t < 0) continue;
+            mines[t % W][(t / W) | 0] = mineAt(f); mines[f % W][(f / W) | 0] = 0;
+            moved.push([f, t]);
           }
+          rebuildParts();
+          Trace.length = 0;
+          result = yield* solveNoGuessFast.call(this, firstX, firstY, Date.now() + 1000);
+          if (result.ok) return result;
+          const now = count(result.opened);
+          if (now >= best - below(5)) { best = now; opened = result.opened || new Uint8Array(N); }
+          else for (const [f, t] of moved.reverse()) { mines[f % W][(f / W) | 0] = mineAt(t); mines[t % W][(t / W) | 0] = 0; }
         }
-        
-        // 지뢰 밀도 계산 (0~1 범위)
-        const mineDensity = currentMineCount / maxPossibleMines;
-        
-        // 어닐링 시도 수 계산
-        const ANNEALING_ATTEMPTS = Math.floor(hasWhiteMines ? mineDensity * 80 : mineDensity * 200);
-        const ROLLBACK_STEPS = hasWhiteMines ? 4 : 3;  // 음수지뢰가 있으면 5스텝, 없으면 3스텝
-        
-        for (let annealAttempt = 0; annealAttempt < ANNEALING_ATTEMPTS; annealAttempt++) {
-          yield;   // 여기서 끊어도 결과는 같다 (솔버의 시간 제한은 한 번의 풀이 안에서만 잰다)
-          // 현재 상태 저장
-          const currentState = saveGameState();
-          
-          // 지뢰 이동 전에 rollback스텝 이전으로 되돌리기 (막힌 곳 n스텝 이전에서 실행)
-          if (Trace.length > ROLLBACK_STEPS) {
-            Trace.length = Math.max(0, Trace.length - ROLLBACK_STEPS);
-          }
-          
-          // 지뢰 이동 초기화
-          this.mineMovePendingRollback = -1;
-          
-          // 지뢰 이동 (공개된 정보 기준)
-          const movedCount = annealingMoveMines(result.opened);
-          
-          if (movedCount > 0) {
-            // 지뢰 이동으로 인해 추가 롤백이 필요한 경우
-            if (this.mineMovePendingRollback >= 0) {
-              // 가장 이른 스텝으로 추가 되돌리기
-              const targetStep = this.mineMovePendingRollback;
-              if (targetStep < Trace.length) {
-                Trace.length = targetStep;
-              }
-            }
-            
-            // 지뢰 이동 후 상태 완전 리셋 - 처음부터 다시 풀기
-            // 이전 풀이 흔적 제거
-            this.opened = this.new_table();
-            this.mine_sweeper_game_board = this.new_table();
-            
-            // 첫 번째 클릭만 다시 설정 (안전한 칸이므로)
-            this.opened[firstX][firstY] = true;
-            this.mine_sweeper_game_board[firstX][firstY] = 2; // opened
-            
-            // Trace 완전 리셋
-            Trace.length = 0;
-            
-            // 다시 풀어보기 (완전히 새로운 시작)
-            const newDeadline = Date.now() + 1000; // 1초로 단축
-            const newResult = yield* solveNoGuessFast.call(this, firstX, firstY, newDeadline);
-            
-            if (newResult.ok) {
-              return newResult; // 성공!
-            }
-            
-            // 진전 체크: 새로운 판에서 최소 4+n스텝을 풀었는지 확인
-            let newProgress = 0;
-            if (newResult.opened) {
-              for (let i = 0; i < newResult.opened.length; i++) {
-                if (newResult.opened[i]) { // 새로 연 칸 수만 계산
-                  newProgress++;
-                }
-              }
-            }
-            
-            // 충분한 진전이 있었는지 확인 (최소 4+ROLLBACK_STEPS 스텝)
-            const minRequiredProgress = 4 + ROLLBACK_STEPS + 
-              (this.mineMovePendingRollback >= 0 ? (currentState.traceLength - this.mineMovePendingRollback) : 0);
-            
-            if (newProgress < minRequiredProgress) {
-              // 충분한 진전이 없으면 어닐링 실패로 간주하고 되돌리기
-              restoreGameState(currentState);
-              // 상태 복원 후 near_mines도 다시 계산
-              rebuildParts();
-            } else {
-              // 진전했으면 이 상태로 계속
-              result = newResult;
-            }
-          } else {
-            // 지뢰 이동 실패시 되돌리기
-            restoreGameState(currentState);
-          }
-        }
-        
-        return { ok: false, opened: result.opened }; // 30번 시도 모두 실패
+        return { ok: false, opened: opened };
       };
 
       // ====== 판 품질 평가 함수 ======
@@ -3114,27 +2975,8 @@ Minefield.prototype._detachDelegatedEvents = function () {
           }
         }
         
-        // 2. post-fill로 확정된 지뢰칸 개수 계산
-        let postFillMineCells = 0;
-        for (let i = 0; i < trace.length; i++) {
-          const t = trace[i];
-          if (t && t.kind === "open" && t.reason === "post-fill") {
-            const x = t.x | 0, y = t.y | 0;
-            if (x >= 0 && x < W && y >= 0 && y < H) {
-              const mineValue = minesArray[x][y] | 0;
-              if (mineValue !== 0) {
-                postFillMineCells++;
-              }
-            }
-          }
-        }
-        
-        // 3. 비율 계산 및 품질 점수 계산
-        const postFillRatio = totalMineCells > 0 ? postFillMineCells / totalMineCells : 0;
-        const maxCapacityRatio = totalMineCells > 0 ? maxCapacityMineCells / totalMineCells : 0;
-        
-        const qualityScore = postFillRatio * 3 + maxCapacityRatio * 1;
-        
+        const qualityScore = totalMineCells > 0 ? maxCapacityMineCells / totalMineCells : 0;
+
         return qualityScore; // 낮을수록 좋음
       };
 
@@ -3165,8 +3007,8 @@ Minefield.prototype._detachDelegatedEvents = function () {
         if ((this.near_mines[firstX][firstY] | 0) !== 0) return null;
 
         Trace.length = 0;
-        const result = yield* attemptSolveWithAnnealing.call(this, firstX, firstY);
-        
+        const result = yield* climbMines.call(this, firstX, firstY);
+
         if (!result.ok) return null;
         if (!traceMatchesBoard(Trace)) return null;   // 안전망: 추론 기록이 실제 배치와 어긋나면 보드를 버린다
 
@@ -3194,13 +3036,6 @@ Minefield.prototype._detachDelegatedEvents = function () {
       const pre = this._pregen;
       this._pregen = null;
       if (pre && pre.x === firstX && pre.y === firstY) {
-        if (pre.annealed) {
-          this.opened = this.new_table();
-          this.mine_sweeper_game_board = this.new_table();
-          this.opened[firstX][firstY] = true;
-          this.mine_sweeper_game_board[firstX][firstY] = 2;
-        }
-        this.mineMovePendingRollback = pre.pending;
         this._applyNopickBoard(pre.board);
         return 1;
       }
@@ -4296,6 +4131,7 @@ Minefield.prototype.solveonestep = function (input) {
     }
   }
 
+  let vmin, vmax;   // 변수마다 가능한 값의 범위
   // ---- (2-3) Bounds 전파(약식 선형 하한/상한) ----
   // - no-whites: v in [0..capB]
   // - whites:    v in [-capW..capB]
@@ -4303,15 +4139,15 @@ Minefield.prototype.solveonestep = function (input) {
   {
     const n = vars.length | 0;
     if (n > 0 && cons.length > 0) {
-      const vmin = new Int16Array(n);
-      const vmax = new Int16Array(n);
+      vmin = new Int16Array(n);
+      vmax = new Int16Array(n);
       for (let i = 0; i < n; i++) {
         vmin[i] = hasWhites ? (-capW | 0) : 0;
         vmax[i] = capB | 0;
       }
 
       // 반복 축소(고정점까지)
-      for (let iter = 0; iter < 10; iter++) {
+      for (let iter = 0; iter < 200; iter++) {
         let any = false;
         for (let ci = 0; ci < cons.length; ci++) {
           const c = cons[ci];
@@ -4355,28 +4191,40 @@ Minefield.prototype.solveonestep = function (input) {
   }
 
   // =========================================================
-  // 3) 마지막: (가능하면) GAC(도메인 단일화)로 singleton 찾기
-  //    - 기존 nopick solver의 _enforceGACSigned 재사용
-  //    - 너무 크면 비용이 커지니 48 이하만 적용
+  // 3) 서로 무관한 구역(연결요소)마다: GAC(도메인 단일화), 그래도 없으면 가능한 배치를 모두 따져 확정되는 칸
+  //    - 생성기의 _enforceGACSigned (변수 48개 이하인 구역) + exactPinned
   // =========================================================
-  if (typeof this._enforceGACSigned === "function") {
-    const COMP_CAP = 48;
-    if (vars.length <= COMP_CAP) {
-      const r = this._enforceGACSigned(vars, cons, capB, capW);
-      if (r && !r.fail && r.decided && r.decided.length) {
-        // decided 중 좌표순 첫 번째를 반환
-        let best = null;
-        for (let i = 0; i < r.decided.length; i++) {
-          const d = r.decided[i];
-          if (openedFn(d.x, d.y) || flagVal(d.x, d.y) !== 0) continue;
-          const cand = (d.type === "open")
-            ? { kind: "open", x: d.x, y: d.y, reason: "GAC domain=={0}" }
-            : { kind: "markMine", x: d.x, y: d.y, reason: "GAC singleton", val: (d.val | 0) };
-          if (!best || (cand.y < best.y) || (cand.y === best.y && cand.x < best.x)) best = cand;
-        }
-        if (best) return best;
-      }
+  {
+    const lowCap = hasWhites ? capW : 0;
+    const parts = splitComponents(vars, cons)
+      .filter(p => p.vIdx.length > 0)
+      .map(p => {
+        const idMap = new Map(p.vIdx.map((old, i) => [old, i]));
+        return {
+          vars: p.vIdx.map(id => vars[id]), lo: p.vIdx.map(id => vmin[id]), hi: p.vIdx.map(id => vmax[id]),
+          cons: p.cIdx.map(ci => ({ vars: cons[ci].vars.map(v => idMap.get(v)), target: cons[ci].target, isAbs: cons[ci].isAbs }))
+        };
+      });
+    let best = null;                     // 좌표순 첫 번째
+    const offer = (x, y, val, reason0, reason) => {
+      if (best && (best.y < y || (best.y === y && best.x < x))) return;
+      best = val === 0 ? { kind: "open", x, y, reason: reason0 } : { kind: "markMine", x, y, reason, val };
+    };
+    for (const p of parts) {
+      if (p.vars.length > 48) continue;
+      const r = this._enforceGACSigned(p.vars, p.cons, capB, lowCap);
+      p.broken = r.fail;                 // 모순(잘못 꽂은 깃발 등): 이 구역에서는 아무것도 제안하지 않음
+      if (!r.fail) for (const d of r.decided || []) offer(d.x, d.y, d.type === "open" ? 0 : d.val | 0, "GAC domain=={0}", "GAC singleton");
     }
+    if (best) return best;
+    for (const p of parts) {
+      if (p.broken) continue;
+      const cell = i => idx(p.vars[i][0], p.vars[i][1]);
+      const wanted = p.vars.map((_, i) => i).sort((i, j) => cell(i) - cell(j)).filter(i => !best || cell(i) < idx(best.x, best.y));
+      const r = wanted.length ? exactPinned(p.vars.length, p.cons, p.lo, p.hi, wanted) : null;
+      if (r) offer(p.vars[r.v][0], p.vars[r.v][1], r.val, "exist(range=={0})", `exist(range=={${r.val}})`);
+    }
+    if (best) return best;
   }
 
   // 여기까지 왔으면 "완전 타당"한 1스텝이 없음 = 찍기(guess) 필요

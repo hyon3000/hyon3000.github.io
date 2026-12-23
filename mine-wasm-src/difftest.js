@@ -48,7 +48,7 @@ function board(w, h, black, mb, white, mw) {
   return m;
 }
 const J = v => JSON.stringify(v);
-const stats = { attempts: 0, ok: 0, annealed: 0, mismatches: 0, rngCalls: 0, traceKinds: {}, reasons: {}, configs: 0,
+const stats = { attempts: 0, ok: 0, mismatches: 0, rngCalls: 0, traceKinds: {}, reasons: {}, configs: 0,
   steps: 0, boards: 0, stepKinds: {}, stepReasons: {}, jsMs: 0, wasmMs: 0 };
 const bump = (o, k) => { o[k] = (o[k] || 0) + 1; };
 function mismatch(what, info) { stats.mismatches++; if (stats.mismatches <= 10) console.error("MISMATCH", what, J(info).slice(0, 600)); }
@@ -85,16 +85,14 @@ function attemptCase(cfg, seed, shortcutModes) {
       let q, pieces = 1;
       while (!(q = run.step())) pieces++;
       if (pieces > 1) stats.resumed = (stats.resumed || 0) + 1;
-      if (calls !== jsCalls || J([q.ok, q.maxCells, q.mineCells, q.annealed, q.pending, q.entries, [...q.mines], [...q.trace]]) !==
-          J([r.ok, r.maxCells, r.mineCells, r.annealed, r.pending, r.entries, [...r.mines], [...r.trace]])) mismatch("pieces", info);
+      if (calls !== jsCalls || J([q.ok, q.maxCells, q.mineCells, q.entries, [...q.mines], [...q.trace]]) !==
+          J([r.ok, r.maxCells, r.mineCells, r.entries, [...r.mines], [...r.trace]])) mismatch("pieces", info);
       core.exports.reset_dfs_nodes();
     }
     if (r.ok !== !!js) mismatch("verdict", info);
     const mines = [];
     for (let i = 0; i < w; i++) { mines.push([]); for (let j = 0; j < h; j++) mines[i].push(r.mines[j * w + i]); }
     if (J(mines) !== J(m.mines)) mismatch("mines", info);
-    if (r.pending !== m.mineMovePendingRollback) mismatch("pending " + m.mineMovePendingRollback + " vs " + r.pending, info);
-    if (r.annealed !== !!m.opened) mismatch("annealed", info);
     const dec = MineEngine.decodeTrace(r.trace, w);
     if (js) {
       if (J(dec) !== J(js.trace) || r.traceLength !== js.trace.length) mismatch("trace", { ...info, n: [dec.length, js.trace.length] });
@@ -109,7 +107,7 @@ function attemptCase(cfg, seed, shortcutModes) {
     }
     if (sc === 3) {
       stats.attempts++; stats.rngCalls += calls;
-      if (r.ok) stats.ok++; if (r.annealed) stats.annealed++;
+      if (r.ok) stats.ok++;
       for (const e of dec) { bump(stats.traceKinds, e.kind); if (e.reason) bump(stats.reasons, e.reason.replace(/-?\d+\}?\)?$/, "#")); }
     }
   }
@@ -120,12 +118,12 @@ function attemptSuite() {
   const list = [];
   // [w, h, black, maxBlack, white, maxWhite], repetitions per first-click position, shortcut modes
   const small = [[3, 3, 1, 1, 0, 0], [4, 4, 2, 1, 0, 0], [5, 5, 3, 1, 0, 0], [8, 1, 1, 1, 0, 0], [1, 9, 2, 1, 0, 0],
-    [6, 6, 5, 1, 0, 0], [6, 6, 8, 2, 0, 0], [7, 5, 10, 3, 0, 0], [6, 6, 12, 4, 0, 0], [6, 6, 20, 5, 0, 0], [6, 6, 30, 6, 0, 0],
+    [6, 6, 5, 1, 0, 0], [6, 6, 8, 2, 0, 0], [7, 5, 10, 3, 0, 0], [6, 6, 12, 4, 0, 0], [6, 6, 20, 5, 0, 0], [6, 6, 30, 6, 0, 0], [12, 10, 100, 5, 0, 0], [14, 9, 150, 6, 0, 0],
     [6, 6, 4, 1, 2, 1], [7, 7, 8, 2, 4, 2], [8, 6, 10, 3, 6, 3], [6, 6, 6, 6, 6, 6], [6, 6, 5, 1, 3, 0], [6, 6, 3, 0, 2, 1],
     [5, 5, 14, 1, 0, 0], [5, 5, 30, 1, 0, 0], [9, 9, 10, 1, 0, 0], [9, 9, 20, 1, 0, 0], [9, 9, 17, 2, 0, 0], [9, 9, 8, 1, 4, 1]];
   for (const p of small) list.push([p, 3 * scale, [3, 0]]);
   for (const p of [[16, 16, 40, 1, 0, 0], [12, 10, 30, 2, 0, 0], [12, 12, 20, 2, 8, 2]]) list.push([p, scale, [3]]);
-  for (const p of [[30, 16, 99, 1, 0, 0], [30, 16, 40, 1, 20, 1], [30, 16, 120, 2, 0, 0], [30, 16, 220, 4, 0, 0], [30, 16, 110, 4, 30, 2], [30, 16, 680, 6, 0, 0]])
+  for (const p of [[30, 16, 99, 1, 0, 0], [30, 16, 40, 1, 20, 1], [30, 16, 120, 2, 0, 0], [30, 16, 220, 4, 0, 0], [30, 16, 110, 4, 30, 2], [30, 16, 420, 4, 0, 0], [30, 16, 530, 5, 0, 0], [30, 16, 680, 6, 0, 0], [30, 16, 240, 6, 100, 6]])
     list.push([p, 0, [3]]);                                       // large presets: one click each
   let n = 0;
   const r = mulberry32(12345);

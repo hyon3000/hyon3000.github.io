@@ -15,8 +15,8 @@
     const ex = inst.exports;
     const args = c => [c.w, c.h, c.black, c.maxBlack, c.white, c.maxWhite, c.x, c.y];
     function read(cfg, p) {
-      const buf = ex.memory.buffer, o = new Int32Array(buf, p, 10), N = cfg.w * cfg.h;
-      const r = { ok: o[0] === 1, maxCells: o[5], mineCells: o[6], annealed: o[7] === 1, pending: o[8], traceLength: o[9], entries: o[4] };
+      const buf = ex.memory.buffer, o = new Int32Array(buf, p, 8), N = cfg.w * cfg.h;
+      const r = { ok: o[0] === 1, maxCells: o[5], mineCells: o[6], traceLength: o[7], entries: o[4] };
       r.mines = new Int32Array(buf, o[1], N).slice();
       r.trace = new Int32Array(buf, o[2], o[3]).slice();
       return r;
@@ -59,7 +59,7 @@
     9: "bounds (general) exact", 10: "GAC singleton" };
   const ONE_REASON = [null, "RuleA N==0 (true 0)", "RuleB U==1,N==0", "RuleB U==1 exact", "RuleA N==0", "RuleB N==U", "RuleB cap",
     "subset single exact (0)", "subset single exact", "subset Δ=0", "subset Δ=|S|*cap", "bounds (general) ==0",
-    "bounds min==max==0", "bounds (general) exact", "bounds exact", "GAC domain=={0}", "GAC singleton"];
+    "bounds min==max==0", "bounds (general) exact", "bounds exact", "GAC domain=={0}", "GAC singleton", "exist(range=={0})", v => `exist(range=={${v}})`];
 
   /* int stream written by the core -> the same objects (same key order) the JS solver pushes */
   function decodeTrace(a, W) {
@@ -91,7 +91,7 @@
     const done = new Map();
     let next = 0, extra = 0, successes = 0;
     const s = {
-      best: null, finished: false, firstBoardTime: 0, additionalAttempts: 0, deadline: Infinity, annealed: false,
+      best: null, finished: false, firstBoardTime: 0, additionalAttempts: 0, deadline: Infinity,
       get successfulAttempts() { return successes; },
       /* may another attempt be started? */
       wantsMore() { return !s.finished && now() < s.deadline; },
@@ -100,7 +100,6 @@
       drain(issued) {
         while (!s.finished && done.has(next)) {
           const r = done.get(next); done.delete(next); next++;
-          if (r.annealed) s.annealed = true;       // only attempts the sequential loop would have made count
           if (!s.best) {
             if (r.ok) {
               s.best = r; s.firstBoardTime = now() - start;
@@ -341,7 +340,7 @@
       for (let x = 0; x < cfg.w; x++) { const col = new Array(cfg.h); for (let y = 0; y < cfg.h; y++) col[y] = b.mines[y * cfg.w + x]; mines.push(col); }
       return { mines: mines, trace: decodeTrace(b.trace, cfg.w), quality: b.quality };
     }
-    const wasmResult = r => { r.quality = r.mineCells > 0 ? r.maxCells / r.mineCells : 0; }; // evaluateBoardQuality (no post-fill yet)
+    const wasmResult = r => { r.quality = r.mineCells > 0 ? r.maxCells / r.mineCells : 0; }; // evaluateBoardQuality
 
     /* each: usable(cfg), run(cfg, selector, finishResult) -> Promise<attempts started>, board(best, cfg) */
     const inRange = cfg => !cfg || (cfg.w * cfg.h <= 1e6 && Math.max(1, cfg.maxBlack | 0) + Math.max(0, cfg.maxWhite | 0) <= 30);
@@ -391,7 +390,7 @@
           return stage.run(cfg, selector, r => { r.doneAt = Date.now(); }).then(started => {
             const s = selector, b = s.best;
             return {
-              board: stage.board(b, cfg), annealed: s.annealed, pending: b.pending, mode: stage.name,
+              board: stage.board(b, cfg), mode: stage.name,
               firstBoardTime: s.firstBoardTime, additionalAttempts: s.additionalAttempts,
               successfulAttempts: s.successfulAttempts, attemptsStarted: started, winner: b.index
             };
@@ -430,6 +429,7 @@
         const o = new Int32Array(ex.memory.buffer, q, 5);
         if (o[0] === 0) return null;
         const step = { kind: o[0] === 1 ? "open" : "markMine", x: o[1], y: o[2], reason: ONE_REASON[o[3]] };
+        if (typeof step.reason === "function") step.reason = step.reason(o[4]);
         if (o[0] === 2) step.val = o[4];
         return step;
       }

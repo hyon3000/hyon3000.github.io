@@ -1,7 +1,7 @@
 // Minesweeper no-guess generator attempt + solveonestep, compiled to WebAssembly.
 // This is a port of the JavaScript in ../mine.js (which stays the reference and the fallback):
 //   init_mines, _relocateFirstClick(x,y,true), solveNoGuessFast, _enforceGACSigned,
-//   attemptSolveWithAnnealing, generateSingleBoard, evaluateBoardQuality, solveonestep.
+//   climbMines, generateSingleBoard, evaluateBoardQuality, solveonestep.
 // Contract: with the same sequence of random() values and no deadline expiry the results equal the JS ones.
 // Any change to those JS functions must be mirrored here (run the differential test, see build.sh).
 // Build: ./build.sh
@@ -694,7 +694,7 @@ static void dfsReset(int cap) { D.node = 0; D.cap = cap; D.timedOut = 0; D.found
 static int bMin[64], bMax[64];
 static unsigned dfsNodesTotal;
 /* The result of a component search depends only on its constraints and the caps, and the same component comes
-   back many times while mines are annealed, so results are remembered (keys are stored and compared in full). */
+   back many times while mines are moved around, so results are remembered (keys are stored and compared in full). */
 #define MEMO_SLOTS 16384
 #define MEMO_WORDS (1 << 20)
 static int memoAt[MEMO_SLOTS], memoUsed = 1, memoData[MEMO_WORDS];
@@ -827,104 +827,68 @@ static int solveNoGuess(int first, double deadline) {   // returns 1 ok, 0 fail,
   return openedCount == totalSafe;
 }
 
-/* ---------- annealing ---------- */
-static int pendingRollback = -1, annealed = 0;
-static u8 *isOpenedR, *affected, *resOpened; static int resNull;
+static u8 *resOpened, *seen;
 static int *fromC, *toC, *saveMines;
-
-static void annealingMoveMines(int *moved) {
-  int count = 0;
-  for (int attempt = 0; attempt < 30 && count < 3; attempt++) {
-    int nf = 0, nt = 0;
-    for (int k = 0; k < N; k++) if (!resOpened[k]) { if (mines[k]) fromC[nf++] = k; else toC[nt++] = k; }
-    if (!nf || !nt) break;
-    int fi = (int)__builtin_floor(js_random() * nf);
-    int ti = (int)__builtin_floor(js_random() * nt);
-    int from = fromC[fi], to = toC[ti];
-    memset(affected, 0, N);
-    for (int s = 0; s < 2; s++) {
-      int c = s ? to : from, cx = c % W, cy = c / W;
-      for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
-        int nx = cx + dx, ny = cy + dy;
-        if (nx >= 0 && nx < W && ny >= 0 && ny < H && resOpened[ny * W + nx]) affected[ny * W + nx] = 1;
-      }
-    }
-    for (int i = 0, w = 0; i < trEntries; w += trSize(tr + w), i++)
-      if (tr[w] == T_OPEN && affected[tr[w + 2] * W + tr[w + 1]]) { pendingRollback = i; break; }
-    int v = mines[from]; mines[from] = 0; mines[to] = v;
-    count++;
-  }
-  rebuildNear();
-  *moved = count;
-}
-/* generateSingleBoard's solve + annealing, cut into resumable pieces so that a page without workers can
- * run one annealing round per time slice: annealBegin() then annealStep() until it stops returning PENDING.
- * Returns: 0 gave up, 1 solved, 2 PENDING. */
 enum { PENDING = 2 };
-static int annFirst, annRound, annRounds, annRoll;
-static int annealBegin(int first) {
-  double deadline = js_now() + 2000;
-  int r = solveNoGuess(first, deadline);
+
+/* ---------- climbMines ----------
+ * When the solver is stuck, move a mine at the edge of the stuck region anywhere, solve again from the start and
+ * keep the move unless (clearly) fewer cells open, until everything opens. Cut into resumable pieces, so that a
+ * page without workers can run one round per time slice: climbBegin(), then climbStep() while it returns PENDING.
+ * Returns: 0 gave up, 1 solved, 2 PENDING. */
+enum { CLIMB_ROUNDS = 3000 };
+static int clFirst, clLeft, clBest;
+static int climbBegin(int first) {
+  int r = solveNoGuess(first, js_now() + 2000);
   if (r == 1) return 1;
-  resNull = r < 0; if (!resNull) memcpy(resOpened, opened, N);
-  int current = 0, whites = 0;
-  for (int k = 0; k < N; k++) if (mines[k]) { current++; if (mines[k] < 0) whites = 1; }
-  double density = (double)current / (double)(W * H);
-  annFirst = first; annRound = 0;
-  annRounds = (int)__builtin_floor(whites ? density * 80 : density * 200);
-  annRoll = whites ? 4 : 3;
-  return annRounds > 0 ? PENDING : 0;
+  clBest = r < 0 ? 0 : openedCount;
+  if (r < 0) memset(resOpened, 0, N); else memcpy(resOpened, opened, N);
+  clFirst = first; clLeft = CLIMB_ROUNDS;
+  return PENDING;
 }
-static int annealStep() {
-  int first = annFirst, ROLL = annRoll;
+static int climbStep() {
+  if (clLeft-- <= 0) return 0;
   memcpy(saveMines, mines, N * sizeof(int));
-  i64 savedLen = trLen; int savedPending = pendingRollback;
-  if (trLen > ROLL) trTruncate(trLen - ROLL);
-  pendingRollback = -1;
-  int moved = 0;
-  annealingMoveMines(&moved);
-  if (moved > 0) {
-    if (pendingRollback >= 0 && pendingRollback < trLen) trTruncate(pendingRollback);
-    annealed = 1;
-    trTruncate(0);
-    double nd = js_now() + 1000;
-    int nr = solveNoGuess(first, nd);
-    if (nr == 1) return 1;
-    int newProgress = 0;
-    if (nr == 0) for (int k = 0; k < N; k++) if (opened[k]) newProgress++;
-    i64 minReq = 4 + ROLL + (pendingRollback >= 0 ? savedLen - pendingRollback : 0);
-    if (newProgress < minReq) {
-      memcpy(mines, saveMines, N * sizeof(int));
-      trTruncate(savedLen);
-      pendingRollback = savedPending ? savedPending : -1;
-      rebuildNear();
-    } else {
-      resNull = nr < 0; if (!resNull) memcpy(resOpened, opened, N);
+  for (int i = js_random() < 0.3 ? 2 : 1; i > 0; i--) {
+    int edge = js_random() < 0.7, nf = 0, na = 0;   // edge: mines touching an opened and a closed empty cell
+    for (int k = 0; k < N; k++) {
+      if (!mines[k]) continue;
+      toC[na++] = k;
+      if (!edge) continue;
+      int open = 0, closed = 0;
+      for (int j = 0; j < adjN[k]; j++) { int a = adj[k * 8 + j]; if (resOpened[a]) open = 1; else if (!mines[a]) closed = 1; }
+      if (open && closed) fromC[nf++] = k;
     }
-  } else {
-    memcpy(mines, saveMines, N * sizeof(int));
-    trTruncate(savedLen);
-    pendingRollback = savedPending ? savedPending : -1;
+    int f = nf ? fromC[randBelow(nf)] : toC[randBelow(na)], t = -1;
+    for (int q = 0; q < 20 && t < 0; q++) { int k = randBelow(N); if (!mines[k] && !forbid[k]) t = k; }
+    if (t < 0) continue;
+    mines[t] = mines[f]; mines[f] = 0;
   }
-  return ++annRound < annRounds ? PENDING : 0;
+  trTruncate(0);
+  int r = solveNoGuess(clFirst, js_now() + 1000);
+  if (r == 1) return 1;
+  int now = r < 0 ? 0 : openedCount;
+  if (now >= clBest - randBelow(5)) { clBest = now; if (r < 0) memset(resOpened, 0, N); else memcpy(resOpened, opened, N); }
+  else memcpy(mines, saveMines, N * sizeof(int));
+  return PENDING;
 }
 
 /* safety net: every opened cell empty, every flag value right, every empty cell opened */
 static unsigned rejectedTotal;
 static int traceMatchesBoard() {
-  memset(affected, 0, N);
+  memset(seen, 0, N);
   for (int i = 0, w = 0; i < trEntries; w += trSize(tr + w), i++) {
     const int *e = tr + w;
-    if (e[0] == T_OPEN) { int k = e[2] * W + e[1]; if (mines[k]) return 0; affected[k] = 1; }
+    if (e[0] == T_OPEN) { int k = e[2] * W + e[1]; if (mines[k]) return 0; seen[k] = 1; }
     else if (e[0] == T_SET) { if (mines[e[2] * W + e[1]] != e[4]) return 0; }
     else if (e[0] == T_EXIST) { if (mines[e[2] * W + e[1]] != e[3]) return 0; }
   }
-  for (int k = 0; k < N; k++) if (!mines[k] && !affected[k]) return 0;
+  for (int k = 0; k < N; k++) if (!mines[k] && !seen[k]) return 0;
   return 1;
 }
 
 /* ---------- exported: one board attempt (generateSingleBoard) ---------- */
-static int *out;   // [mines ptr, trace ptr, trace words, trace entries, maxCapCells, mineCells, annealed, pending, trLen(clamped)]
+static int *out;   // [mines ptr, trace ptr, trace words, trace entries, maxCapCells, mineCells, trLen(clamped)]
 
 static void setup(int w, int h) {
   W = w; H = h; N = w * h;
@@ -941,7 +905,7 @@ static void setup(int w, int h) {
   compOf = alloc<int>(2 * N + 1); nodeOrder = alloc<int>(2 * N + 1); compStart = alloc<int>(2 * N + 2);
   sub = alloc<Con>(N); subConsVars = alloc<int>(N * 8); subVars = alloc<int>(N); localId = alloc<int>(N);
   dom = alloc<unsigned>(N); decK = alloc<int>(N); decV = alloc<int>(N);
-  isOpenedR = alloc<u8>(N); affected = alloc<u8>(N); resOpened = alloc<u8>(N);
+  seen = alloc<u8>(N); resOpened = alloc<u8>(N);
   fromC = alloc<int>(N); toC = alloc<int>(N); saveMines = alloc<int>(N);
   buildAdj();
 }
@@ -960,12 +924,12 @@ static int begin(int w, int h, int num_mines, int max_mines, int num_white, int 
   // the trace goes last so that it can grow in place; the subset scratch area gets a fixed block before it
   subsetBase = (unsigned long)alloc<int>(N * 7 + 64);
   tr = alloc<int>(1024); trWords = 0; trEntries = 0; trLen = 0;
-  changes = 0; pendingRollback = -1; annealed = 0;
+  changes = 0;
   int first = fy * W + fx;
   initMines();
   if (relocateFirstClick(first)) {
     rebuildNear();
-    if (nearv[first] == 0) return annealBegin(first);
+    if (nearv[first] == 0) return climbBegin(first);
   }
   return 0;
 }
@@ -974,14 +938,14 @@ static int *finish(int ok) {
   int cells = 0, maxCells = 0;
   for (int k = 0; k < N; k++) if (mines[k]) { cells++; if (mines[k] > 0 ? mines[k] == capB : -mines[k] == capW) maxCells++; }
   out[0] = ok; out[1] = (int)(unsigned long)mines; out[2] = (int)(unsigned long)tr; out[3] = trWords; out[4] = trEntries;
-  out[5] = maxCells; out[6] = cells; out[7] = annealed; out[8] = pendingRollback;
-  out[9] = trLen > 2000000000LL ? 2000000000 : (int)trLen;
+  out[5] = maxCells; out[6] = cells;
+  out[7] = trLen > 2000000000LL ? 2000000000 : (int)trLen;
   return out;
 }
 /* the whole attempt at once (workers) */
 EXPORT(attempt) int *attempt(int w, int h, int num_mines, int max_mines, int num_white, int max_white, int fx, int fy) {
   int r = begin(w, h, num_mines, max_mines, num_white, max_white, fx, fy);
-  while (r == PENDING) r = annealStep();
+  while (r == PENDING) r = climbStep();
   return finish(r);
 }
 /* the same in pieces (main thread): attempt_begin, then attempt_step while it returns null */
@@ -990,7 +954,7 @@ EXPORT(attempt_begin) int *attempt_begin(int w, int h, int num_mines, int max_mi
   return r == PENDING ? nullptr : finish(r);
 }
 EXPORT(attempt_step) int *attempt_step() {
-  int r = annealStep();
+  int r = climbStep();
   return r == PENDING ? nullptr : finish(r);
 }
 }
