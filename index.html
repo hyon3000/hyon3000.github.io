@@ -731,10 +731,10 @@ __threeD.lastInit = {
                   onclick="return runMenu(() => {execute(118, 58, 1412, 1, 0, 0, 2);setActiveDifficulty(13);  });"><a
                     href="#">　대형</a></li>
                 <li class="menu14"
-                  onclick="return runMenu(() => {execute(640, 480, 63300, 1, 0, 0, 0);setActiveDifficulty(14);  });"><a
+                  onclick="return runMenu(() => {execute(640, 480, 63300, 1, 0, 0, 2);setActiveDifficulty(14);  });"><a
                     href="#">　초대형</a></li>
                 <li class="menu15"
-                  onclick="return runMenu(() => {execute(1280, 720, 192000, 1, 0, 0, 0);setActiveDifficulty(15);  });">
+                  onclick="return runMenu(() => {execute(1280, 720, 192000, 1, 0, 0, 2);setActiveDifficulty(15);  });">
                   <a href="#">　특대형</a></li>
                 
                 <li class="menu-3d-only menu16"
@@ -1115,9 +1115,6 @@ __threeD.lastInit = {
       <li><strong>3D지뢰찾기 출시:게임-테마에서 3D를 선택하세요</strong></li>
       <li> 모바일에서 조작:짧게 눌러 좌클릭, 길게 눌러 우클릭, 열린칸을 더블터치해서 chording.</li>
       <li>첫 클릭 직후 <span class="warn">판 생성</span>에 시간이 걸릴 수 있습니다. (지뢰 수↑, 판 크기↑일수록 증가)</li>
-      <ul>
-        <li>초대형과 특대형 판은 초기화에 약 5~10초가 소요됩니다</li>
-      </ul>
       <li><strong>찍기 패턴 발생 허용의 구제 기능 관련</strong>
         <ul>
           <li>복수해가 존재하여 찍기 상황이 발생하였고, 사용자가 지뢰칸을 선택했더라도 사용자의 입력이 이미 공개된 정보에 모순을 만들지 않는다면 그 칸에 지뢰가 없도록 판을 수정합니다</li>
@@ -1126,8 +1123,7 @@ __threeD.lastInit = {
       </li>
       <li><strong>찍기 패턴 발생 차단</strong> 모드 성능 주의:
         <ul>
-          <li>음수지뢰가 있는 대형 크기의 판에서는 매우 느립니다.</li>
-          <li>초대형 이상의 큰 판에서는 매우 느립니다.</li>
+          <li>초대형 이상의 판에 음수지뢰를 아주 많이 넣으면 수십 초가 걸릴 수 있습니다.</li>
           <li>해당 모드는 “찍기 없는 풀이 순서”를 항상 보장합니다.</li>
         </ul>
       </li>
@@ -1203,9 +1199,9 @@ window.fireConsole = function (id) { var b = document.getElementById(id); if (b)
   <script src="jquery.mswin.js"></script>
   <script src="jquery.mswin.listview.js"></script>
   <script src="jquery.mswin.menu.js"></script>
-  <script src="mine-wasm.js?v=2"></script>
-  <script src="mine-engine.js?v=2"></script>
-  <script src="mine.js?v=3"></script>
+  <script src="mine-wasm.js?v=3"></script>
+  <script src="mine-engine.js?v=3"></script>
+  <script src="mine.js?v=4"></script>
   <script>
         function isKorean() {
       var lang = (navigator.language || navigator.userLanguage || "").toLowerCase();
@@ -2276,13 +2272,11 @@ updateWindowTitle();
               .replace(/3D지뢰찾기 출시:게임-테마에서 3D를 선택하세요/, '3D Minesweeper was Launched: Choose 3D in the Game Themes')
               .replace(/모바일에서 조작:짧게 눌러 좌클릭, 길게 눌러 우클릭, 열린칸을 더블터치해서 chording.<\/li>/, 'Controls on mobile: Short press to left-click, long press to right-click, double-tap an open space to chord.</li>')
               .replace(/첫 클릭 직후 .*?증가\)<\/li>/, 'Right after the first click, <span class="warn">board generation</span> may take a while. (More mines & larger boards take longer.)</li>')
-              .replace(/초대형과 특대형 판은 초기화에 약 .*?<\/li>/, 'XLarge and XXLarge boards take about 5–10 seconds to initialize.</li>')
               .replace(/<li><strong>찍기 패턴 발생 허용의 구제 기능 관련<\/strong>/, '<li><strong>About the rescue feature when guesses are allowed</strong>')
               .replace(/복수해가 .*?수정합니다<\/li>/, 'If multiple solutions exist and a guess situation occurs, and you click a mine cell without contradicting revealed info, the board will be modified so that there is no mine in that cell.</li>')
               .replace(/하지만 무제한 구제는 난이도를 심각하게 낮춥니다<\/li>/, 'However, unlimited rescues significantly reduce the difficulty.</li>')
               .replace(/<li><strong>찍기 패턴 발생 차단<\/strong> 모드 성능 주의:/, '<li><strong>Strict no-guess</strong> mode performance caveats:')
-              .replace(/음수지뢰가 있는 대형 크기의 판에서는 매우 느립니다\.<\/li>/, 'Very slow on Large-size boards with anti-mines.</li>')
-              .replace(/초대형 이상의 큰 판에서는 매우 느립니다\.<\/li>/, 'Very slow on very large boards (≥ XLarge).</li>')
+              .replace(/초대형 이상의 판에 음수지뢰를 .*?<\/li>/, 'Boards of XLarge size or more with very many anti-mines may take tens of seconds.</li>')
               .replace(/해당 모드는 “찍기 없는 풀이 순서”를 항상 보장합니다\.<\/li>/, 'This mode guarantees a guess-free solution order.</li>')
               .replace(/도움말/, 'Help')
               .replace(/난이도는 게임에서 선택하세요.\\n?표시는 옵션에서 토글합니다./, 'Select difficulty in-game.\\nToggle question marks in options.');
@@ -2605,16 +2599,14 @@ function _frontierClosedCells(mf) {
         return ((mf.flags[t.x][t.y] || 0) === (mf.mines[t.x][t.y] | 0));
       return true; // rule/subset/flood 등은 힌트/매크로 관점에서 소비된 것으로 간주
     }
-    function _nextVisible(mf) {
-      const tr = mf._nopick_trace || []; let i = 0;
-      while (i < tr.length &&
-        _done(mf, tr[i]))
-        i++;
-      for (; i < tr.length; i++) {
-        const t = tr[i]; if (t.kind === 'open' || t.kind === 'markMine')
-          return t;
-      }
-      return null;
+    /* 아직 하지 않은 첫 단계. at({ i })을 주면 지난번에 본 곳부터 이어서 찾는다(자동 풀기) */
+    function _nextVisible(mf, at) {
+      const tr = mf._nopick_trace || [];
+      const from = (i) => { while (i < tr.length && _done(mf, tr[i])) i++; return i; };
+      let i = from(at ? at.i : 0);
+      if (i === tr.length && at && at.i > 0) i = from(0);        // 지나온 칸 중에 되돌려진 것이 있는지 한 번 더
+      if (at) at.i = i;
+      return tr[i] || null;
     }
     function humanizeReason(raw) {
       if (!raw) return "";
@@ -2824,6 +2816,9 @@ __pushSolveLog(mf, step, true); // ★ 힌트는 1스텝이므로 즉시 1줄 �
     // ★ (추가) 이번 자동풀기에서 trace를 쓸지/assist를 쓸지 결정
     const hasTrace = !!(mf.use_nopick && Array.isArray(mf._nopick_trace) && mf._nopick_trace.length);
     const startUID = mf._nopick_board_uid || 0;       // 기존 유지
+    const traceAt = { i: 0 };
+    // 한 번에 한 칸씩 풀되, 대형(118×58)보다 큰 판은 대형과 비슷한 시간에 끝나도록 여러 칸씩 푼다
+    const perTick = Math.max(1, Math.round(mf.columns * mf.rows / 7000));
     let firstAssist = true;                           // ★ assist 모드에서 “첫 서브루틴만 찍기 불가피 허용” 구현용
 
     mf._macro_timer = setInterval(function () {
@@ -2836,10 +2831,11 @@ __pushSolveLog(mf, step, true); // ★ 힌트는 1스텝이므로 즉시 1줄 �
       if (mf.game_status === -1) { stop('dead'); console.warn('you already dead'); alert(_deadMsg()); return; }
 
       if (hasTrace) {
-        // ===== (기존) trace 기반 1틱 1개 =====
-        const step = _nextVisible(mf); if (!step) { stop('done'); return; }
-        if (step.kind === 'open') _openWithUnflag(mf, step.x, step.y);
-        else _ensureFlagExactly(mf, step.x, step.y, (mf.mines[step.x][step.y] | 0));
+        for (let k = 0; k < perTick; k++) {
+          const step = _nextVisible(mf, traceAt); if (!step) { stop('done'); return; }
+          if (step.kind === 'open') _openWithUnflag(mf, step.x, step.y);
+          else _ensureFlagExactly(mf, step.x, step.y, (mf.mines[step.x][step.y] | 0));
+        }
         return;
       }
 

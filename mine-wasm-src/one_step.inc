@@ -2,6 +2,65 @@
 enum { O_TRUE0 = 1, O_U1ZERO, O_U1EXACT, O_RULEA, O_NEQU, O_CAP, O_SUBONE0, O_SUBONE, O_SUB0, O_SUBCAP,
        O_GBOUNDS0, O_BOUNDS0, O_GBOUNDS, O_BOUNDS, O_GAC0, O_GAC, O_EXIST0, O_EXIST };
 
+/* the constraints of the whole board, and its connected components */
+static Con *cons; static int nCons; static int *consVars, *vars, nVars, *varIdx, *smallIds, *stk;
+static int *gStart, *gList, *gFill, *compOf, *nodeOrder, *compStart; static int nComps;
+static void splitComponents() {
+  int nV = nVars, total = nVars + nCons;
+  memset(gStart, 0, (total + 1) * sizeof(int));
+  for (int ci = 0; ci < nCons; ci++) for (int k = 0; k < cons[ci].len; k++) { gStart[consVars[cons[ci].off + k] + 1]++; gStart[nV + ci + 1]++; }
+  for (int i = 0; i < total; i++) gStart[i + 1] += gStart[i];
+  memset(gFill, 0, total * sizeof(int));
+  for (int ci = 0; ci < nCons; ci++) for (int k = 0; k < cons[ci].len; k++) {
+    int v = consVars[cons[ci].off + k];
+    gList[gStart[v] + gFill[v]++] = nV + ci;
+    gList[gStart[nV + ci] + gFill[nV + ci]++] = v;
+  }
+  memset(compOf, 0xff, total * sizeof(int));
+  nComps = 0; int n = 0;
+  for (int s = 0; s < total; s++) {
+    if (compOf[s] != -1) continue;
+    compStart[nComps] = n;
+    int sn = 0; stk[sn++] = s; compOf[s] = nComps; nodeOrder[n++] = s;
+    while (sn) {
+      int u = stk[--sn];
+      for (int i = gStart[u]; i < gStart[u + 1]; i++) {
+        int w = gList[i];
+        if (compOf[w] != -1) continue;
+        compOf[w] = nComps; stk[sn++] = w; nodeOrder[n++] = w;
+      }
+    }
+    nComps++;
+  }
+  compStart[nComps] = n;
+}
+/* sub-problem of one component (vars renumbered in discovery order) */
+static void buildSub(int c) {
+  nSubVars = 0; nSub = 0; int nv = 0;
+  for (int i = compStart[c]; i < compStart[c + 1]; i++) { int u = nodeOrder[i]; if (u < nVars) { localId[u] = nSubVars; subVars[nSubVars++] = vars[u]; } }
+  for (int i = compStart[c]; i < compStart[c + 1]; i++) {
+    int u = nodeOrder[i]; if (u < nVars) continue;
+    const Con &s = cons[u - nVars]; int off = nv;
+    for (int k = 0; k < s.len; k++) subConsVars[nv++] = localId[consVars[s.off + k]];
+    sub[nSub++] = {off, nv - off, s.target, s.isAbs};
+  }
+}
+
+/* io = one_buffers(w,h): int near[N], flags[N], opened[N] (index y*w+x) */
+static int *ioNear, *ioFlags, *ioOpen; static int oneOut[5];
+extern "C" EXPORT(one_buffers) int *one_buffers(int w, int h) {
+  setup(w, h); setupSub(N, N);
+  ioNear = alloc<int>(N * 3); ioFlags = ioNear + N; ioOpen = ioFlags + N;
+  cons = alloc<Con>(N); consVars = alloc<int>(N * 8); vars = alloc<int>(N); varIdx = alloc<int>(N); smallIds = alloc<int>(N);
+  localId = alloc<int>(N); stk = alloc<int>(N * 9 + 16);
+  gStart = alloc<int>(2 * N + 2); gList = alloc<int>(16 * N + 2); gFill = alloc<int>(2 * N + 1);
+  compOf = alloc<int>(2 * N + 1); nodeOrder = alloc<int>(2 * N + 1); compStart = alloc<int>(2 * N + 2);
+  return ioNear;
+}
+static int *oneRes(int kind, int k, int reason, int val) {
+  oneOut[0] = kind; oneOut[1] = kind ? k % W : 0; oneOut[2] = kind ? k / W : 0; oneOut[3] = reason; oneOut[4] = val; return oneOut;
+}
+
 /* exactPinned() of mine.js: the first variable (in cell order) of the current sub-problem that has one possible value.
  * Values are ruled out with the constraints nearest to the variable, 6, 20 and then 50 of them: what is impossible
  * with some of the constraints is impossible with all. Positions proven impossible are remembered. */
@@ -164,7 +223,7 @@ static int exactPinned(int before, int *value) {
   return -1;
 }
 
-extern "C" int *one_step(int cb, int cw, int num_white) {
+extern "C" EXPORT(one_step) int *one_step(int cb, int cw, int num_white) {
   int hw = num_white > 0 && cw > 0, classic = !hw && imax(1, cb) == 1;
   for (int k = 0; k < N; k++) {                                   // (A) true zeros
     if (!ioOpen[k] || ioNear[k] != 0) continue;
@@ -241,7 +300,7 @@ extern "C" int *one_step(int cb, int cw, int num_white) {
     }
   }
   {                                                              // (2-3) bounds
-    shrinkBounds(hw ? -cw : 0, cb, 200, 1);
+    shrinkBounds(nVars, cons, nCons, consVars, hw ? -cw : 0, cb, 1);
     int best = -1, bv = 0;
     for (int id = 0; id < nVars; id++) if (vmin[id] == vmax[id] && (best < 0 || vars[id] < best)) { best = vars[id]; bv = vmin[id]; }
     if (best >= 0) return bv == 0 ? oneRes(1, best, hw ? O_GBOUNDS0 : O_BOUNDS0, 0) : oneRes(2, best, hw ? O_GBOUNDS : O_BOUNDS, bv);
