@@ -1,4 +1,4 @@
-/* Doodle / 두들 - core: procedural level generator, physics simulation wrapper (planck.js = Box2D port), stroke geometry.
+/* Doodle / 두들 - core: physics simulation wrapper (planck.js = Box2D port), stroke geometry.
    Used by the page (game.js) and by the auto-solver planner (planner.js) that simulates copies of the world. */
 (function () {
 'use strict';
@@ -117,367 +117,6 @@ function inPoly(px, py, p) {
   return c;
 }
 
-/* ================= PROCEDURAL LEVEL ================= */
-// difficulty ramps ~3.9x faster than the level number after level 3: level 10 plays like the old level 30 and it keeps rising from there
-var EFF = [0, 1, 2, 3, 4, 6, 9, 13, 18, 24, 30];       // gentle start: levels 1-5 climb slowly, level 10 plays like the old level 30
-function effLevel(n) {            // n may be fractional
-  if (n <= 10) { var i = Math.floor(n), f = n - i; return Math.max(1, Math.round(EFF[i] + (EFF[Math.min(10, i + 1)] - EFF[i]) * f)); }
-  return Math.round(30 + (n - 10) * 3.86);
-}
-var PACE = 0.35;                   // the whole curve is stretched: the difficulty that used to arrive at level 7 now arrives at level 20
-function genLevel(seed, Lraw, opts) {
-  var Lreal = Lraw * PACE;
-  var L = effLevel(Lreal);
-  var Ls = Math.round(Lreal * 0.75), Lst = effLevel(Ls);       // the number of stars (and plateaus that carry one) grows at 0.75x the pace of the rest
-  var noRepair = !!(opts && opts.norepair), repairs = 0, invalidBefore = 0;
-  var rnd = mulberry32(hash2(seed, Lraw * 7919 + 13));
-  var rr = function (a, b) { return a + (b - a) * rnd(); };
-  var hmax = Math.min(L > 30 ? 190 : 150, 40 + L * 7.5);
-  var wmax = Math.min(L >= 8 ? 230 : 380, 130 + L * 16), HI = L >= 8;
-  var nf = Math.min(1 + Math.floor((L - 1) / 3), 4);
-  var D = Math.min(HI ? 380 : 410, Math.round(3.0 * hmax + 110));
-  var Y1 = r12(rr(600, 640));
-  var Ys = Y1 - D;
-  var dl = HI ? r12(100 + 0.2 * D) : r12(180 + 0.4 * D);
-  var xD = 216 + dl;                       // end of the descent
-  var xF = HI ? 1100 : 1032;                           // final platform starts here
-  var finalStep = L >= 3 && rnd() < 0.4;
-  var wantRope = L >= 2 && rnd() < (L >= 16 ? 0.97 : L >= 10 ? 0.85 : Math.min(0.5, 0.2 + 0.03 * L));
-  var pickType = function () {
-    var wts = [['pit', 3], ['wall', 3]]; if (L >= 3) wts.push(['crates', HI ? 0.4 : 1.2], ['dominoes', HI ? 0.4 : 1.2]);
-    var t = 0; wts.forEach(function (w) { t += w[1]; });
-    var r = rnd() * t; for (var q = 0; q < wts.length; q++) { r -= wts[q][1]; if (r < 0) return wts[q][0]; }
-    return 'pit';
-  };
-  var order = [], i;
-  for (i = 0; i < nf; i++) order.push(pickType());
-  if (HI) for (i = 0; i < Math.min(2, order.length); i++) if (order[i] === 'crates' || order[i] === 'dominoes') order[i] = rnd() < 0.5 ? 'pit' : 'wall';     // levels 8+: at least two real obstacles
-  if (L <= 2) order = [rnd() < 0.5 ? 'pit' : 'wall'];
-  var heavy = wantRope || order.indexOf('dominoes') >= 0 || order.indexOf('crates') >= 0, hscale = heavy ? 0.7 : 1;
-  var mk = function (t) {
-    if (t === 'pit') {
-      var vr = rnd(), variant = 'plain';
-      if (L >= 2) { if (vr < (HI ? 0.14 : 0.18)) variant = 'jet'; else if (vr < (HI ? 0.38 : 0.36)) variant = 'bounce'; else if (L >= 3 && vr < (HI ? 0.5 : 0.62)) variant = 'seesaw'; }
-      var w;
-      if (variant === 'seesaw') w = r12(rr(HI ? 190 : 150, Math.min(264, wmax + 40)));
-      else if (variant === 'jet') w = r12(rr(HI ? 190 : 150, HI ? 260 : 372));
-      else if (HI) w = r12(rr(190, 250));
-      else w = r12(rr(Math.max(110, 0.7 * wmax), wmax));
-      return { type: 'pit', variant: variant, w: w, lead: 36, need: 36 + w + 48 };
-    }
-    if (t === 'crates') return { type: 'crates', rows: L >= 8 ? Math.min(6, Math.max(3, 2 + Math.floor(L / 12))) : 2, lead: 48, w: 56, need: 48 + 56 + 72 };
-    if (t === 'dominoes') { var n = 4 + Math.min(9, Math.floor(L / 4)); return { type: 'dominoes', n: n, lead: 48, w: n * 36, need: 48 + n * 36 + 72 }; }
-    var mesa = Lst >= 12 && rnd() < Math.min(0.6, 0.15 + (Lst - 12) * 0.015);       // a raised plateau: the ball has to go UP onto it (the star is on top) and come down on the far side
-    var h = Math.max(mesa ? 80 : 40, Math.round(rr(mesa ? 0.6 : 0.55, 1) * hmax * (mesa ? 1 : hscale)));
-    var lead = r12(1.25 * h + 36), ww = mesa ? r12(rr(150, 260)) : 48;
-    return { type: 'wall', h: h, ww: ww, lead: lead, need: lead + ww + 60, mesa: mesa };
-  };
-  var list = order.map(mk), pre = { patrols: [] };
-  if (Lreal >= 6 && rnd() < Math.min(0.9, 0.55 + (Lreal - 6) * 0.03)) list.splice(1 + Math.floor(rnd() * Math.max(1, list.length - 1)), 0, { type: 'scale', need: 250, w: 210, lead: 20 });
-  if (Lreal >= 7 && rnd() < Math.min(0.9, 0.6 + (Lreal - 7) * 0.03)) list.splice(1 + Math.floor(rnd() * Math.max(1, list.length - 1)), 0, { type: 'patrol', need: 215, w: 170, lead: 20 });
-  if (L >= 10) list.splice(1, 0, { type: 'slot', need: 170, w: 170 });       // room reserved for a hazard (spikes / rotor) between the obstacles
-  var step = null;
-  if (finalStep) { var hs = Math.max(40, Math.round(rr(0.4, 0.75) * hmax * hscale)); step = { type: 'wall', h: hs, ww: 0, lead: r12(1.25 * hs + 36), need: r12(1.25 * hs + 36), end: true }; }
-  var avail = xF - xD;
-  var total = function () { var s = step ? step.need : 0; list.forEach(function (f) { s += f.need; }); return s; };
-  while (list.length > 1 && total() > avail) list.pop();
-  if (total() > avail) { if (step) step = null; }
-  if (total() > avail) { list = [mk('pit')]; list[0].variant = 'plain'; list[0].w = 110; list[0].need = 36 + 110 + 48; }
-  var seq = list.slice(); if (step) seq.push(step);
-  var spare = Math.max(0, avail - total());
-  var cursor = xD;
-  var features = [], boxes = [], dyn = [], seesaws = [], jets = [];
-  seq.forEach(function (f, idx) {
-    var sp = r12(spare * rr(0.0, 0.6)); if (sp > spare) sp = r12(spare); spare -= sp;
-    var base = cursor + sp;
-    if (f.type === 'slot') { cursor = base + f.need; return; }
-    if (f.type === 'scale') { var sx0 = r12(base + f.lead); seesaws.push({ cx: sx0 + 105, cy: Y1 - 18, hw: 90, hh: 5, scale: true }); features.push({ type: 'scale', x0: sx0, x1: sx0 + 210, y: Y1 }); cursor = sx0 + 250; return; }
-    if (f.type === 'patrol') { var px0 = r12(base + f.lead); pre.patrols.push({ cx: px0 + 85, amp: 70 }); features.push({ type: 'patrol', x0: px0, x1: px0 + 170, y: Y1 }); cursor = px0 + 195; return; }
-    if (f.type === 'pit') {
-      var x0 = r12(base + f.lead), x1 = x0 + f.w;
-      features.push({ type: 'pit', variant: f.variant, x0: x0, x1: x1, y: Y1 });
-      if (f.variant === 'bounce') boxes.push({ cx: (x0 + x1) / 2, cy: Y1 + 119, hw: (x1 - x0) / 2, hh: 7, a: 0, kind: 'bounce', rest: 1.0, fric: 0.3 });
-      if (f.variant === 'jet') jets.push({ x0: x0, x1: x1, y0: Y1 - 60, y1: Y1 + 130 });
-      if (f.variant === 'seesaw') seesaws.push({ cx: (x0 + x1) / 2, cy: Y1 + 5, hw: (x1 - x0) / 2 - 2, hh: 5 });
-      cursor = x1 + 48;
-    } else if (f.type === 'crates') {
-      var cx0 = r12(base + f.lead);
-      for (var cc = 0; cc < 2; cc++) for (var rw = 0; rw < f.rows; rw++) dyn.push({ kind: 'crate', cx: cx0 + 14 + cc * 28, cy: Y1 - 14 - rw * 28 - 0.5, hw: 13.5, hh: 13.5, density: L >= 12 ? 0.12 : 0.06 });
-      features.push({ type: 'crates', x0: cx0, x1: cx0 + 56, y: Y1 });
-      cursor = cx0 + 56 + 72;
-    } else if (f.type === 'dominoes') {
-      var dx0 = r12(base + f.lead);
-      for (var di = 0; di < f.n; di++) dyn.push({ kind: 'domino', cx: dx0 + 6 + di * 36, cy: Y1 - 28 - 0.5, hw: 6, hh: 28, density: 0.08 });
-      features.push({ type: 'dominoes', x0: dx0, x1: dx0 + f.w, y: Y1 });
-      cursor = dx0 + f.w + 72;
-    } else if (f.end) {
-      features.push({ type: 'wall', x0: xF, x1: W, top: Y1 - f.h, y: Y1, h: f.h, end: true });
-      boxes.push({ cx: (xF + W) / 2, cy: Y1 - f.h + (f.h + 10) / 2, hw: (W - xF) / 2, hh: (f.h + 10) / 2, a: 0, kind: 'wall' });
-      cursor = W;
-    } else {
-      var xw2 = r12(base + f.lead);
-      features.push({ type: 'wall', x0: xw2, x1: xw2 + f.ww, top: Y1 - f.h, y: Y1, h: f.h, mesa: !!f.mesa });
-      boxes.push({ cx: xw2 + f.ww / 2, cy: Y1 - f.h + (f.h + 10) / 2, hw: f.ww / 2, hh: (f.h + 10) / 2, a: 0, kind: 'wall' });
-      cursor = xw2 + f.ww + 60;
-    }
-  });
-  // ----- ground height profile
-  var smooth = function (t) { return t * t * (3 - 2 * t); };
-  var gy = function (x) {
-    if (x <= 210) return Ys + 30 * x / 210;
-    if (x >= 216 + dl) return Y1;
-    var t = (x - 210) / (6 + dl); if (t < 0) t = 0;
-    return Ys + 30 + (Y1 - Ys - 30) * smooth(t);
-  };
-  var iceOn = L >= 2 && rnd() < 0.35, iceX0 = 240, iceX1 = 216 + dl - 24;
-  var raw = [], cur = [], x;
-  var pits = features.filter(function (f) { return f.type === 'pit'; });
-  for (x = 0; x <= W; x += 12) {
-    var p = null; for (var k = 0; k < pits.length; k++) if (x >= pits[k].x0 && x <= pits[k].x1) p = pits[k];
-    if (p) {
-      if (x === p.x0) { cur.push([x, gy(x)]); cur.push([x, gy(x) + 130]); raw.push(cur); cur = []; }
-      else if (x === p.x1) cur = [[x, gy(x) + 130], [x, gy(x)]];
-      continue;
-    }
-    cur.push([x, gy(x)]);
-  }
-  raw.push(cur);
-  var chains = [];
-  raw.forEach(function (pts) {
-    var run = [pts[0]], mat = null;
-    for (var q = 0; q + 1 < pts.length; q++) {
-      var mx = (pts[q][0] + pts[q + 1][0]) / 2, m = (iceOn && mx > iceX0 && mx < iceX1 && pts[q][0] !== pts[q + 1][0]) ? 'ice' : 'ground';
-      if (mat === null) mat = m;
-      if (m !== mat) { chains.push({ pts: run, mat: mat }); run = [pts[q]]; mat = m; }
-      run.push(pts[q + 1]);
-    }
-    if (run.length > 1) chains.push({ pts: run, mat: mat || 'ground' });
-  });
-  // ceilings (low clearance above a pit / wall top)
-  if (L >= 3) features.forEach(function (f) {
-    if (f.type === 'pit' && (f.variant === 'plain' || f.variant === 'bounce') && rnd() < 0.5) boxes.push({ cx: (f.x0 + f.x1) / 2, cy: Y1 - 78 - 11, hw: (f.x1 - f.x0) / 2 + 24, hh: 11, a: 0, kind: 'ceil' });
-    else if (f.type === 'wall' && !f.end && L >= 5 && rnd() < 0.4) boxes.push({ cx: (f.x0 + f.x1 + 80) / 2, cy: f.top - 64 - 11, hw: (f.x1 - f.x0 + 80) / 2, hh: 11, a: 0, kind: 'ceil' });
-  });
-  // ----- special elements (levels 6+): boost zones, rotating bars, spike patches (all seeded)
-  var boosts = [], rotors = [], spikes = [];
-  if (L >= 6) {
-    var ne = L >= 10 ? Math.min(10, 2 + Math.floor((L - 10) / 4) + (rnd() < 0.5 ? 1 : 0)) : Math.min(3, 1 + Math.floor((L - 6) / 4) + (rnd() < 0.4 ? 1 : 0)), occ = [];
-    features.forEach(function (f) {
-      if (f.type === 'wall') occ.push([f.x0 - (1.25 * (f.h || 0) + 44), f.x1 + 70]);
-      else if (f.type === 'pit') occ.push([f.x0 - 50, f.x1 + 50]);
-      else occ.push([f.x0 - 60, f.x1 + 80]);
-    });
-    occ.push([0, xD + 10]); occ.push([W - 150, W + 50]);
-    var freeSpans = function () {
-      var o = occ.slice().sort(function (a, b) { return a[0] - b[0]; }), res = [], cur0 = 0;
-      o.forEach(function (iv) { if (iv[0] > cur0) res.push([cur0, iv[0]]); cur0 = Math.max(cur0, iv[1]); });
-      if (cur0 < W) res.push([cur0, W]);
-      return res;
-    };
-    var need = 0;
-    for (var qe = 0; qe < ne; qe++) {
-      var tt = rnd(), typs = (L >= 10 && qe === 0) ? ['spikes', 'rotor', 'boost'] : (L >= 16 && qe === 1) ? ['rotor', 'spikes', 'boost'] : tt < 0.35 ? ['boost', 'spikes', 'rotor'] : tt < 0.65 ? ['rotor', 'spikes', 'boost'] : ['spikes', 'boost', 'rotor'], typ = null, ew = 0, spans = null;
-      for (var ti = 0; ti < 3 && !typ; ti++) {
-        var tp = typs[ti], w2 = tp === 'boost' ? 96 : tp === 'rotor' ? 120 : r12(rr(60, 100)), nd2 = tp === 'spikes' ? w2 + 70 : w2 + 30;
-        var sp2 = freeSpans().filter(function (s) { return s[1] - s[0] >= nd2; });
-        if (sp2.length) { typ = tp; ew = w2; spans = sp2; need = nd2; }
-      }
-      if (!typ) continue;
-      var spn = spans[Math.floor(rnd() * spans.length)], ex0 = r12(spn[0] + 15 + (spn[1] - spn[0] - need) * rnd() + (typ === 'spikes' ? 45 : 0)), ex1 = ex0 + ew;
-      occ.push([ex0 - (typ === 'spikes' ? 50 : 30), ex1 + (typ === 'spikes' ? 50 : 30)]);
-      if (typ === 'boost') { var diag = rnd() < 0.4; boosts.push({ x0: ex0, x1: ex1, y0: Y1 - 70, y1: Y1, ax: diag ? 6 : 8, ay: diag ? -8 : 0 }); features.push({ type: 'boost', x0: ex0, x1: ex1, y: Y1 }); }
-      else if (typ === 'rotor') { rotors.push({ cx: ex0 + 60, cy: Y1 - 100, r: 60, omega: (rnd() < 0.5 ? -1 : 1) * rr(1.6, 2.6) }); features.push({ type: 'rotor', x0: ex0, x1: ex1, y: Y1 }); }
-      else { spikes.push({ x0: ex0, x1: ex1, top: Y1 - 18, y: Y1 }); features.push({ type: 'spikes', x0: ex0, x1: ex1, y: Y1 }); }
-    }
-    features.sort(function (a, b) { return a.x0 - b.x0; });
-  }
-  // ----- portal pairs (levels 8+): the ball entering one doorway re-appears at the other, moving along its normal
-  var portals = [];
-  if (L >= 8 && typeof occ !== 'undefined') {
-    var np = (rnd() < 0.8 ? 1 : 0) + (L >= 12 && rnd() < 0.5 ? 1 : 0) + (L >= 24 && rnd() < 0.4 ? 1 : 0);
-    var pcand = features.filter(function (f) { return (f.type === 'pit' || (f.type === 'wall' && !f.end)); });
-    for (var pq = 0; pq < np && pcand.length; pq++) {          // a doorway pair that hops an obstacle: in just before a pit / wall, out just behind it
-      var pf = pcand.splice(Math.floor(rnd() * pcand.length), 1)[0];
-      var pa = r12(pf.x0 - (pf.type === 'wall' ? 70 : 52)), pb = r12(pf.x1 + 52), clash = pa < xD + 40 || pb > W - 180;
-      features.forEach(function (g) { if ((g.type === 'boost' || g.type === 'rotor' || g.type === 'spikes' || g.type === 'portal') && ((pa > g.x0 - 50 && pa < g.x1 + 50) || (pb > g.x0 - 50 && pb < g.x1 + 50))) clash = true; });
-      if (clash) { pq--; continue; }
-      portals.push({ a: { x: pa, y: Y1 - 24, nx: 1, ny: 0 }, b: { x: pb, y: Y1 - 24, nx: 1, ny: 0 }, ci: pq });
-      occ.push([pa - 40, pa + 40]); occ.push([pb - 40, pb + 40]);
-      features.push({ type: 'portal', x0: pa - 24, x1: pb + 24, y: Y1 });
-    }
-    features.sort(function (a, b) { return a.x0 - b.x0; });
-  }
-  // ----- stars
-  var stars = [];
-  var last = features.filter(function (f) { return f.end; })[0] || null;
-  if (last && last.end) stars.push({ x: W - 70, y: last.top - 24 }); else stars.push({ x: W - 70, y: Y1 - 24 });
-  var extra = 0;
-  var nMesa = 0; features.forEach(function (f) { if (f.mesa) nMesa++; });
-  if (L >= 8) { extra = 1 + (rnd() < 0.6 ? 1 : 0) + (Lst >= 12 && rnd() < 0.5 ? 1 : 0) + (Lst >= 30 && rnd() < 0.5 ? 1 : 0) + (Lst >= 50 && rnd() < 0.5 ? 1 : 0); }   // ordered levels: 2-4 stars
-  var cands = [];
-  features.forEach(function (f) {
-    if (f.type === 'wall' && !f.end) cands.push({ x: (f.x0 + f.x1) / 2, y: f.top - 24 });
-    else if (f.type === 'pit') { cands.push({ x: f.x1 + 40, y: Y1 - 24 }); if (f.variant === 'plain' || f.variant === 'bounce') cands.push({ x: (f.x0 + f.x1) / 2, y: Y1 - 34 }); }
-  });
-  var inSpecial = function (xx) { return features.some(function (f) { return (f.type === 'boost' || f.type === 'rotor' || f.type === 'spikes' || f.type === 'patrol' || f.type === 'scale') && xx > f.x0 - 40 && xx < f.x1 + 40; }) || portals.some(function (pr) { return Math.abs(xx - pr.a.x) < 40 || Math.abs(xx - pr.b.x) < 40; }); };
-  cands = cands.filter(function (q) { return !inSpecial(q.x); });
-  var tries2 = 0; while (cands.length < extra && tries2++ < 40) { var cxr = r12(rr(xD + 24, xF - 60)); if (!inSpecial(cxr)) cands.push({ x: cxr, y: Y1 - 24 }); }
-  if (L >= 8) extra = Math.max(extra, Math.min(nMesa + 1, 5));
-  cands.forEach(function (q) { features.forEach(function (f) { if (f.mesa && Math.abs((f.x0 + f.x1) / 2 - q.x) < 1) q.mesa = true; }); });
-  for (i = cands.length - 1; i > 0; i--) { var j = Math.floor(rnd() * (i + 1)); var tmp = cands[i]; cands[i] = cands[j]; cands[j] = tmp; }
-  cands.sort(function (a, b) { return (b.mesa ? 1 : 0) - (a.mesa ? 1 : 0); });
-  for (i = 0, j = 0; j < extra && i < cands.length; i++) { var okc = true; stars.forEach(function (st0) { if (Math.hypot(st0.x - cands[i].x, st0.y - cands[i].y) < 80) okc = false; }); if (okc && cands[i].x > xD + 20) { stars.push({ x: cands[i].x, y: cands[i].y }); j++; } }
-  // ----- high stars: floating well above the start height. Nothing rolls up there on its own - the player has to lift the ball (balance scale / lever / catapult, bounce, boost ...)
-  var nHigh = L >= 8 ? Math.min(3, 1 + Math.floor((Ls - 5) / 5)) : 0;
-  for (var hi2 = 0, htry = 0; hi2 < nHigh && htry++ < 80;) {
-    var hx = r12(rr(xD + 80, xF - 40)), hy = Math.max(80, Y1 - rr(250, 470)), okH = !inSpecial(hx);
-    stars.forEach(function (st1) { if (Math.hypot(st1.x - hx, st1.y - hy) < 110) okH = false; });
-    if (okH) { stars.push({ x: hx, y: hy }); hi2++; }
-  }
-  // ----- validation: every object must lie in free space (clearance = radius + 6 px) with respect to the static terrain, static props and killer zones
-  var pointFree = function (x, y, rad, extra) {
-    var m = rad + (extra == null ? 6 : extra), i, f;
-    if (x < m || x > W - m || y < m) return false;
-    var pit = null; features.forEach(function (g) { if (g.type === 'pit' && x > g.x0 && x < g.x1) pit = g; });
-    if (!pit) { if (y > gy(x) - m) return false; }
-    else if (Math.min(x - pit.x0, pit.x1 - x) < m && y > gy(pit.x0) - m) return false;
-    for (i = 0; i < boxes.length; i++) { var b = boxes[i], dx = x - b.cx, dy = y - b.cy, ca = Math.cos(-b.a), sa = Math.sin(-b.a), lx = dx * ca - dy * sa, ly = dx * sa + dy * ca; if (Math.hypot(Math.max(Math.abs(lx) - b.hw, 0), Math.max(Math.abs(ly) - b.hh, 0)) < m) return false; }
-    for (i = 0; i < dyn.length; i++) { var d = dyn[i]; if (Math.hypot(Math.max(Math.abs(x - d.cx) - d.hw, 0), Math.max(Math.abs(y - d.cy) - d.hh, 0)) < m) return false; }
-    for (i = 0; i < seesaws.length; i++) { var s = seesaws[i]; if (Math.hypot(Math.max(Math.abs(x - s.cx) - s.hw, 0), Math.max(Math.abs(y - s.cy) - (s.hh + s.hw * 0.32), 0)) < m) return false; }
-    for (i = 0; i < spikes.length; i++) { var k = spikes[i]; if (Math.hypot(Math.max(k.x0 - x, 0, x - k.x1), Math.max(k.top - 6 - y, 0, y - k.y)) < m) return false; }
-    for (i = 0; i < rotors.length; i++) { var r = rotors[i]; if (Math.hypot(x - r.cx, y - r.cy) < r.r + 5 + m) return false; }     // the whole rotation sweep
-    return true;
-  };
-  var pitAt = function (xx) { return features.some(function (g) { return g.type === 'pit' && xx > g.x0 && xx < g.x1; }); };
-  var topAt = function (xx) { var t = gy(xx); features.forEach(function (g) { if (g.type === 'wall' && xx >= g.x0 && xx <= g.x1) t = Math.min(t, g.top); }); return t; };
-  portals = portals.filter(function (pr) { var ok = pointFree(pr.a.x, pr.a.y, 12) && pointFree(pr.b.x, pr.b.y, 12); if (!ok) { invalidBefore++; if (noRepair) return true; features = features.filter(function (g) { return !(g.type === 'portal' && g.x0 === pr.a.x - 24); }); repairs++; } return ok || noRepair; });
-  boosts = boosts.filter(function (z) { var ok = true; for (var gx = z.x0 + 6; gx < z.x1; gx += 20) for (var gy2 = z.y0 + 6; gy2 < z.y1 - 4; gy2 += 20) if (!pointFree(gx, gy2, 0, 0)) ok = false; if (!ok) { invalidBefore++; if (!noRepair) { features = features.filter(function (g) { return !(g.type === 'boost' && g.x0 === z.x0); }); repairs++; return false; } } return true; });
-  var fixStar = function (s, idx) {
-    if (pointFree(s.x, s.y, STAR_R)) return true;
-    invalidBefore++;
-    if (noRepair) return false;
-    for (var dd = 12; dd <= 480; dd += 12) for (var sg = -1; sg <= 1; sg += 2) {
-      var x = s.x + sg * dd, y = pitAt(x) ? Y1 - 34 : topAt(x) - 24;
-      if (!pointFree(x, y, STAR_R) || inSpecial(x)) continue;
-      var okk2 = true; stars.forEach(function (o, kk) { if (kk !== idx && Math.hypot(o.x - x, o.y - y) < 80) okk2 = false; });
-      if (okk2) { s.x = x; s.y = y; repairs++; return true; }
-    }
-    return false;
-  };
-  for (i = stars.length - 1; i >= 0; i--) { if (!fixStar(stars[i], i) && i > 0 && !noRepair) stars.splice(i, 1); }
-  if (L >= 8 && stars.length < 2) {        // make sure ordered levels have 2+ stars: relax by dropping the portals, then place on any free flat
-    portals.length = 0; features = features.filter(function (f) { return f.type !== 'portal'; });
-    var t4 = 0; while (stars.length < 2 && t4++ < 120) { var cx4 = r12(rr(xD + 24, xF - 60)), cy4 = pitAt(cx4) ? Y1 - 34 : topAt(cx4) - 24; if (inSpecial(cx4) || !pointFree(cx4, cy4, STAR_R)) continue; var okk = true; stars.forEach(function (s4) { if (Math.hypot(s4.x - cx4, s4.y - cy4) < 80) okk = false; }); if (okk) stars.push({ x: cx4, y: cy4 }); }
-  }
-  // required collection order (indices into stars): along the route, left to right; the goal star is the right-most so it is last
-  var order = stars.map(function (s, k) { return k; }).sort(function (a, b) { return stars[a].x - stars[b].x; });
-  order.forEach(function (k, rank) { stars[k].n = rank + 1; });
-  // ----- rope: the ball hangs from a rope above the start slope and must be cut loose (swipe across it)
-  var rope = null, start = { x: 70, y: gy(70) - BALL_R - 1 };
-  if (wantRope && Ys >= 190) {
-    var len = Math.min(rr(100, 150), Ys - 100), ang = rr(0.45, 0.7);
-    var ax = 60 + len * Math.sin(ang), ay = gy(60) - len - 40;
-    rope = { ax: ax, ay: ay, len: len, ang: ang };
-    start = { x: ax - len * Math.sin(ang), y: ay + len * Math.cos(ang) };
-  }
-  if (rope && !pointFree(rope.ax, rope.ay, 7)) { invalidBefore++; if (!noRepair) { rope = null; start = { x: 70, y: gy(70) - BALL_R - 1 }; repairs++; } }
-  if (!pointFree(start.x, start.y, BALL_R, 0)) invalidBefore++;
-  // ----- floating decorative slabs (kept clear of every corridor)
-  var topY = function (xx) { var t = gy(xx); features.forEach(function (f) { if (f.type === 'wall' && xx >= f.x0 && xx <= f.x1) t = Math.min(t, f.top); }); return t; };
-  // floating things only go where the ball plays: over the obstacles (pits, walls, ...) or beside the descent, never in far-away corners of the sky
-  var poiX = function () {
-    var fs = features.filter(function (f) { return f.type === 'pit' || f.type === 'wall' || f.type === 'crates' || f.type === 'dominoes' || f.type === 'spikes'; });
-    if (!fs.length || rnd() < 0.2) return rr(216, xD + 60);
-    var f = fs[Math.floor(rnd() * fs.length)];
-    return (f.x0 + f.x1) / 2 + rr(-80, 80);
-  };
-  var nd = L >= 2 ? Math.min(10, 1 + Math.floor(L / 4)) : 0, tries = 0, slabs = 0;
-  while (slabs < nd && tries++ < 60) {
-    var len2 = rr(90, 200), ang2 = rr(-0.45, 0.45), cx = Math.max(160, Math.min(W - 160, poiX())), cy = rr(Y1 - 270, Y1 - 180);
-    if (cx < xD + 40) cy = Math.min(cy, gy(cx) - rr(130, 200));
-    var hw = len2 / 2, hh = 9, ok = true, c = Math.cos(ang2), s = Math.sin(ang2);
-    var ext = Math.abs(hw * s) + hh * Math.abs(c), exx = Math.abs(hw * c) + hh * Math.abs(s);
-    if (cy + ext > Y1 - 150) ok = false;
-    for (var q2 = -exx; ok && q2 <= exx; q2 += 12) if (cy + ext > topY(Math.max(0, Math.min(W, cx + q2))) - 170) ok = false;
-    if (Math.hypot(cx - start.x, cy - start.y) < 170 + len2 / 2) ok = false;
-    if (rope && Math.hypot(cx - rope.ax, cy - rope.ay) < 230 + len2 / 2) ok = false;
-    stars.forEach(function (st) { if (Math.hypot(cx - st.x, cy - st.y) < 120 + len2 / 2) ok = false; });
-    boxes.forEach(function (b) { if (Math.abs(cx - b.cx) < hw + b.hw + 30 && Math.abs(cy - b.cy) < ext + b.hh + 50) ok = false; });
-    rotors.forEach(function (ro) { if (Math.abs(cx - ro.cx) < ro.r + len2 / 2 + 60 && cy + ext > ro.cy - ro.r - 60) ok = false; });
-    jets.forEach(function (jt) { if (cx + exx > jt.x0 - 20 && cx - exx < jt.x1 + 20 && cy + ext > Y1 - 260) ok = false; });
-    if (ok) { boxes.push({ cx: cx, cy: cy, hw: hw, hh: hh, a: ang2, kind: 'slab' }); slabs++; }
-  }
-  // ----- balance scale map: a ready-made scale (beam on a fulcrum) stands on the ground and a star hangs high above it - the player uses the scale (drop a weight on one end) to fling the ball up
-  features.forEach(function (f) {
-    if (f.type !== 'scale') return;
-    for (var dy3 = 0; dy3 <= 200; dy3 += 20) for (var dx3 = 0; dx3 <= 90; dx3 += 15) for (var sg3 = -1; sg3 <= 1; sg3 += 2) {
-      var sx3 = f.x0 + 35 + sg3 * dx3, sy3 = Math.max(90, Y1 - 330) + dy3, ok3 = pointFree(sx3, sy3, STAR_R + 4) && sy3 < Y1 - 120;
-      stars.forEach(function (o3) { if (Math.hypot(o3.x - sx3, o3.y - sy3) < 90) ok3 = false; });
-      if (ok3) { stars.push({ x: sx3, y: sy3 }); return; }
-    }
-  });
-  order = stars.map(function (s, k) { return k; }).sort(function (a, b) { return stars[a].x - stars[b].x; }); order.forEach(function (k, rank) { stars[k].n = rank + 1; });
-  // ----- airborne spinners: their number keeps growing with the level number (more things to build around)
-  var nAir = Math.min(8, Math.floor((Lreal - 5) / 2.5));
-  for (var ai = 0, atry = 0; ai < nAir && atry++ < 80;) {
-    var ar = rr(38, 62), ax = Math.max(xD + 40, Math.min(W - 200, poiX())), ay = rr(Y1 - 250, Y1 - 190 - ar * 0.3), okA = true;
-    stars.forEach(function (s0) { if (Math.hypot(s0.x - ax, s0.y - ay) < ar + 46) okA = false; });
-    rotors.forEach(function (r0) { if (Math.hypot(r0.cx - ax, r0.cy - ay) < r0.r + ar + 40) okA = false; });
-    portals.forEach(function (p0) { if (Math.hypot(p0.a.x - ax, p0.a.y - ay) < ar + 60 || Math.hypot(p0.b.x - ax, p0.b.y - ay) < ar + 60) okA = false; });
-    if (!okA) continue;
-    rotors.push({ cx: ax, cy: ay, r: ar, omega: (rnd() < 0.5 ? -1 : 1) * rr(1.4, 2.8), air: true, deadly: rnd() < Math.min(0.55, Math.max(0, (Lreal - 6) * 0.05)) }); ai++;
-  }
-  // ----- movers: platforms gliding sideways / up and down on a timer (carry the ball and collide with drawings), and spiked blocks patrolling the ground (deadly on touch)
-  var movers = [], nMov = Lreal >= 4 ? Math.min(4, 1 + Math.floor((Lreal - 4) / 3)) : 0;
-  var mClear = function (cx, cy, ex, ey, pad) {
-    var ok = true;
-    stars.forEach(function (s0) { if (Math.abs(s0.x - cx) < ex + pad && Math.abs(s0.y - cy) < ey + pad) ok = false; });
-    rotors.forEach(function (r0) { if (Math.abs(r0.cx - cx) < r0.r + ex + 20 && Math.abs(r0.cy - cy) < r0.r + ey + 20) ok = false; });
-    boxes.forEach(function (b0) { if (Math.abs(b0.cx - cx) < b0.hw + ex + 20 && Math.abs(b0.cy - cy) < b0.hh + ey + 20) ok = false; });
-    (typeof springs !== 'undefined' ? springs : []).forEach(function (q0) { if (Math.abs(q0.cx - cx) < q0.hw + ex + 20 && Math.abs(q0.cy - cy) < q0.hh + ey + 20) ok = false; });
-    movers.forEach(function (m0) { if (Math.abs(m0.cx - cx) < m0.hw + m0.ax + ex + 20 && Math.abs(m0.cy - cy) < m0.hh + m0.ay + ey + 20) ok = false; });
-    return ok;
-  };
-  for (var mi = 0, mtry = 0; mi < nMov && mtry++ < 80;) {
-    var horiz = rnd() < 0.55, mhw = rr(42, 68), mhh = 7, amx = horiz ? rr(50, 110) : 0, amy = horiz ? 0 : rr(35, 70);
-    var mcx = Math.max(xD + 60 + amx, Math.min(W - 200 - amx, poiX())), mcy = rr(Y1 - 250, Y1 - 170 - amy);
-    if (!mClear(mcx, mcy, mhw + amx, mhh + amy, 40)) continue;
-    movers.push({ cx: r12(mcx), cy: r12(mcy), hw: r12(mhw), hh: mhh, ax: r12(amx), ay: r12(amy), w: r12(rr(0.9, 1.7) * 100) / 100, ph: r12(rr(0, 6.28) * 100) / 100, deadly: false }); mi++;
-  }
-  // ----- spring blocks: touching the top launches the ball upward (on the ground and floating above the obstacles)
-  var springs = [], nSpr = Lreal >= 3 ? Math.min(4, 1 + Math.floor((Lreal - 3) / 4)) : 0;
-  for (var gi = 0, gtry = 0; gi < nSpr && gtry++ < 80;) {
-    var air = rnd() < 0.5, shw = air ? 34 : 30, shh = 8, sx, sy;
-    if (air) { sx = Math.max(xD + 60, Math.min(W - 200, poiX())); sy = rr(Y1 - 250, Y1 - 175); }
-    else {
-      var gs = (typeof freeSpans === 'function' ? freeSpans() : []).filter(function (s) { return s[1] - s[0] >= 130 && s[1] > xD + 80; });
-      if (!gs.length) continue; var g0 = gs[Math.floor(rnd() * gs.length)]; sx = rr(Math.max(g0[0], xD + 60) + 40, g0[1] - 40); sy = Y1 - shh;
-    }
-    if (!mClear(sx, sy, shw, shh + (air ? 0 : 6), 40)) continue;
-    var tooNear = false; springs.forEach(function (q) { if (Math.abs(q.cx - sx) < 120 && Math.abs(q.cy - sy) < 120) tooNear = true; }); if (tooNear) continue;
-    springs.push({ cx: r12(sx), cy: r12(sy), hw: shw, hh: shh, v: 13 }); gi++;
-  }
-  pre.patrols.forEach(function (q) { movers.push({ cx: q.cx, cy: Y1 - 18, hw: 24, hh: 18, ax: q.amp, ay: 0, w: r12(rr(1.0, 1.9) * 100) / 100, ph: r12(rr(0, 6.28) * 100) / 100, deadly: true }); });
-  var lv = { seed: seed, L: L, Ys: Ys, Y1: Y1, D: D, xD: xD, chains: chains, boxes: boxes, dyn: dyn, seesaws: seesaws, jets: jets, boosts: boosts, rotors: rotors, movers: movers, springs: springs, spikes: spikes, portals: portals, rope: rope, stars: stars, order: order, features: features,
-    start: start, gy: gy, ice: iceOn ? [iceX0, iceX1] : null };
-  var hh2 = 0; var acc = function (v) { hh2 = hash2(hh2, Math.round(v * 10)); };
-  chains.forEach(function (ch) { ch.pts.forEach(function (p2) { acc(p2[0]); acc(p2[1]); }); acc(ch.mat === 'ice' ? 1 : 0); });
-  boxes.forEach(function (b) { acc(b.cx); acc(b.cy); acc(b.hw); acc(b.hh); acc(b.a * 100); });
-  dyn.forEach(function (b) { acc(b.cx); acc(b.cy); });
-  seesaws.forEach(function (b) { acc(b.cx); acc(b.hw); });
-  jets.forEach(function (b) { acc(b.x0); acc(b.x1); });
-  boosts.forEach(function (b) { acc(b.x0); acc(b.ax); acc(b.ay); }); rotors.forEach(function (b) { acc(b.cx); acc(b.omega * 100); }); movers.forEach(function (m) { acc(m.cx); acc(m.cy); acc(m.w * 100); }); spikes.forEach(function (b) { acc(b.x0); acc(b.x1); });
-  portals.forEach(function (b) { acc(b.a.x); acc(b.b.x); });
-  if (rope) { acc(rope.ax); acc(rope.ay); acc(rope.len); }
-  stars.forEach(function (s2) { acc(s2.x); acc(s2.y); });
-  lv.checksum = hh2; lv.repairs = repairs; lv.invalidBefore = invalidBefore;
-  lv.modules = [];
-  features.forEach(function (f) { if (f.type === 'boost' || f.type === 'rotor' || f.type === 'spikes' || f.type === 'portal') return; var m = f.type === 'pit' ? 'pit-' + f.variant : f.type; if (lv.modules.indexOf(m) < 0) lv.modules.push(m); });
-  if (boosts.length) lv.modules.push('boost'); if (rotors.length) lv.modules.push('rotor'); if (spikes.length) lv.modules.push('spikes'); if (portals.length) lv.modules.push('portal'); if (L >= 8 && stars.length > 1) lv.modules.push('ordered');
-  if (rope) lv.modules.push('rope'); if (iceOn) lv.modules.push('ice'); 
-  return lv;
-}
-
 /* ================= simulation wrapper ================= */
 function makeGeom(raw) {
   // raw: [[x,y],...] world px. returns {kind, loc, polys, ox, oy} or null
@@ -505,20 +144,21 @@ function makeGeom(raw) {
 
 function Sim(lv, snap) {
   var self = this;
-  this.lv = lv;
+  this.lv = lv; this.w = lv.w || W; this.h = lv.h || H;      // size of the map: one screen or more
   var world = this.world = new planck.World({ gravity: Vec2(0, 10) });
   var g = world.createBody({ type: 'static', position: Vec2(0, 0) }); this.groundBody = g;
   lv.chains.forEach(function (c) {
     if (c.pts.length < 2) return;
     g.createFixture({ shape: new planck.Chain(c.pts.map(function (p) { return V(p[0], p[1]); }), false), friction: c.mat === 'ice' ? 0.03 : 0.8, restitution: 0 });
+    if (c.bottom != null) { var ca = c.pts[0], ce = c.pts[c.pts.length - 1]; g.createFixture({ shape: new planck.Chain([V(ce[0], ce[1]), V(ce[0], c.bottom), V(ca[0], c.bottom), V(ca[0], ca[1])], false), friction: 0.8, restitution: 0 }); }        // rock that ends below: its sides and its lower face
   });
   lv.boxes.forEach(function (b) {
     var bb = world.createBody({ type: 'static', position: V(b.cx, b.cy), angle: b.a });
     bb.createFixture({ shape: new planck.Box(b.hw / S, b.hh / S), friction: b.fric == null ? 0.8 : b.fric, restitution: b.rest || 0 });
   });
-  var wl = world.createBody({ type: 'static', position: V(-20, H / 2) });
+  var wl = world.createBody({ type: 'static', position: V(-20, this.h / 2) });
   wl.createFixture({ shape: new planck.Box(20 / S, 3000 / S), friction: 0.3 });
-  var wr = world.createBody({ type: 'static', position: V(W + 20, H / 2) });
+  var wr = world.createBody({ type: 'static', position: V(this.w + 20, this.h / 2) });
   wr.createFixture({ shape: new planck.Box(20 / S, 3000 / S), friction: 0.3 });
   this.props = [];
   lv.dyn.forEach(function (d) {
@@ -548,14 +188,32 @@ function Sim(lv, snap) {
     b.createFixture({ shape: new planck.Box(s.hw / S, s.hh / S), friction: 0.3, restitution: 0.2 });
     return { body: b, s: s, cd: 0 };
   });
+  this.makeGates();
   this.killed = false;
   this.ball = world.createBody({ type: 'dynamic', position: V(lv.start.x, lv.start.y), bullet: true, angularDamping: 0.02 });
   this.ball.createFixture({ shape: new planck.Circle(BALL_R / S), density: 1.5, friction: 0.6, restitution: 0.05 });
   this.stars = lv.stars.map(function (s) { return { x: s.x, y: s.y, got: false, n: s.n || 1 }; }); this.next = 0; this.wrong = false;
-  this.strokes = []; this.pins = []; this.nextId = 1; this.simT = 0; this.won = false; this.rope = null; this.ropes = []; this.ropeGid = 1; this.portCd = 0; this.bx = lv.start.x; this.by = lv.start.y; this.onStroke = null; this.events = [];
+  this.strokes = []; this.pins = []; this.nextId = 1; this.simT = 0; this.won = false; this.rope = null; this.ropes = []; this.ropeGid = 1; this.portCd = 0; this.pressT = -999; this.bx = lv.start.x; this.by = lv.start.y; this.onStroke = null; this.events = [];
   if (lv.rope) this.makeRope();
   if (snap) this.restore(snap);
 }
+/* ---- doors: solid until something heavy enough (the ball, a filled drawing) lies on the button that belongs to them, then open for good ---- */
+var GATE_MASS = 0.9;                     // the ball weighs 1.03, a filled box of 30 x 30 px 1, a drawn line of 100 px 0.86
+Sim.prototype.makeGates = function () {
+  this.gates = (this.lv.gates || []).map(function (g) {
+    var b = this.world.createBody({ type: 'static', position: V(g.cx, g.cy) }), k = this.world.createBody({ type: 'static', position: V(g.bx, g.by - 3) });
+    b.createFixture({ shape: new planck.Box(g.hw / S, g.hh / S), friction: 0.5, restitution: 0 });
+    k.createFixture({ shape: new planck.Box(g.bw / S, 3 / S), isSensor: true });           // the button only feels: whatever lies on it lies on the surface
+    return { body: b, key: k, open: false };
+  }, this);
+};
+Sim.prototype.openGate = function (o) { o.open = true; o.body.setActive(false); this.ball.setAwake(true); };
+Sim.prototype.checkGates = function () {
+  this.gates.forEach(function (o) {
+    if (o.open) return;
+    for (var ce = o.key.getContactList(); ce; ce = ce.next) if (ce.contact.isTouching() && ce.other.getMass() >= GATE_MASS) { this.openGate(o); this.events.push('door'); return; }
+  }, this);
+};
 /* ---- ropes: chains of small boxes joined by revolute joints (own negative filter group, so a rope does not collide with itself) ---- */
 var ROPE_SEG = 12, ROPE_CAP = 120, RSUB = 3, RVEL = 16, RPOS = 6, ROPE_DENS = 0.5, ROPE_DENS_LEVEL = 0.15;
 var ROPE_TUNE = { sub: 3, vel: 16, pos: 6 };
@@ -601,7 +259,7 @@ Sim.prototype.attachWorld = function (att, fallback) {
   if (att && att.kind === 'stroke' && this.strokes.indexOf(att.st) >= 0) { var p = att.st.body.getPosition(), a = att.st.body.getAngle(), co = Math.cos(a), si = Math.sin(a); return [p.x * S + att.lx * co - att.ly * si, p.y * S + att.lx * si + att.ly * co]; }
   return fallback;
 };
-Sim.prototype.addRope = function (A, B, attA, attB, P0) {
+Sim.prototype.addRope = function (A, B, attA, attB, P0, ends) {      // ends: only when a snapshot is restored: where the two ends sit on their bodies (local points); pins are joined by restore() then
   var P = P0;
   if (!P) {
     var d = Math.hypot(B[0] - A[0], B[1] - A[1]);
@@ -616,19 +274,22 @@ Sim.prototype.addRope = function (A, B, attA, attB, P0) {
   while (this.ropeSegCount() + N2 > ROPE_CAP) { var old = this.ropes.filter(function (r) { return !r.level; })[0]; if (!old) return null; this.destroyRope(old); this.events.push('toomanyropes'); }
   var ch = this.buildChain(P, false), rec = { level: false, links: ch.links, spec: { P: P, attA: attA || null, attB: attB || null }, attA: attA || null, attB: attB || null, cut: false };
   var ba = this.attachBody(attA), bb = this.attachBody(attB);
-  rec.endA = ba ? { b: ba, p: [P[0][0], P[0][1]], lp: ba.getLocalPoint(V(P[0][0], P[0][1])) } : null; rec.endB = bb ? { b: bb, p: [P[P.length - 1][0], P[P.length - 1][1]], lp: bb.getLocalPoint(V(P[P.length - 1][0], P[P.length - 1][1])) } : null;
+  function end(b, q, k) { return b ? { b: b, lp: ends && ends[k] ? Vec2(ends[k].x, ends[k].y) : b.getLocalPoint(V(q[0], q[1])) } : null; }
+  function hang(e, link, q) { return new planck.RevoluteJoint({ localAnchorA: e.lp, localAnchorB: link.getLocalPoint(V(q[0], q[1])) }, e.b, link); }
+  rec.endA = end(ba, P[0], 0); rec.endB = end(bb, P[N2], 1);
   [attA, attB].forEach(function (att) {                    // bodies a rope end is hung on (and the bodies pinned together with it) do not collide with that rope
     if (!att || att.kind !== 'stroke') return;
     [att.st].concat(att.also || []).forEach(function (st) { if (!st || this.strokes.indexOf(st) < 0) return; for (var f = st.body.getFixtureList(); f; f = f.getNext()) f.setFilterData({ groupIndex: -ch.gid, categoryBits: 1, maskBits: 0xFFFF }); }, this);
   }, this);
-  if (ba) this.world.createJoint(new planck.RevoluteJoint({}, ba, ch.links[0], V(P[0][0], P[0][1])));
-  if (bb) this.world.createJoint(new planck.RevoluteJoint({}, bb, ch.links[N2 - 1], V(P[N2][0], P[N2][1])));
+  if (ba) this.world.createJoint(hang(rec.endA, ch.links[0], P[0]));
+  if (bb) this.world.createJoint(hang(rec.endB, ch.links[N2 - 1], P[N2]));
   this.capLoad(ba, rec); this.capLoad(bb, rec);
   if (ba && bb && ba !== bb) {                             // both ends hung: the rope can never be longer than its drawn length, however heavy the load (a plain chain of joints stretches)
     var tl = 0; for (var ri = 0; ri < N2; ri++) tl += Math.hypot(P[ri + 1][0] - P[ri][0], P[ri + 1][1] - P[ri][1]);
-    this.world.createJoint(new planck.RopeJoint({ maxLength: tl / S, collideConnected: true, localAnchorA: ba.getLocalPoint(V(P[0][0], P[0][1])), localAnchorB: bb.getLocalPoint(V(P[N2][0], P[N2][1])) }, ba, bb));
+    this.world.createJoint(new planck.RopeJoint({ maxLength: tl / S, collideConnected: true, localAnchorA: rec.endA.lp, localAnchorB: rec.endB.lp }, ba, bb));
   }
   this.ropes.push(rec);
+  if (ends) return rec;
   this.pins.forEach(function (p) {                         // pins on an object / rope hinge it with a new rope segment lying on the pin
     if (p.type !== 'hinge' || !p.b0) return;
     var pp = this.pinPos(p), best = -1, bd = 6;
@@ -893,7 +554,7 @@ Sim.prototype.limitRope = function (rec, k, body, pt, pin) {
     if (e[1] === 0) { for (i = 0; i <= k; i++) { if (!rec.links[i]) { ok = false; break; } len += rec.links[i].__hl * 2; } }
     else { for (i = k; i < n; i++) { if (!rec.links[i]) { ok = false; break; } len += rec.links[i].__hl * 2; } }
     if (!ok) return;
-    var j = this.world.createJoint(new planck.RopeJoint({ maxLength: len / S, collideConnected: true, localAnchorA: end.b.getLocalPoint(V(end.p[0], end.p[1])), localAnchorB: body.getLocalPoint(V(pt[0], pt[1])) }, end.b, body));
+    var j = this.world.createJoint(new planck.RopeJoint({ maxLength: len / S, collideConnected: true, localAnchorA: end.lp, localAnchorB: body.getLocalPoint(V(pt[0], pt[1])) }, end.b, body));
     if (pin) pin.joints.push(j);
   }, this);
 };
@@ -916,6 +577,7 @@ Sim.prototype._mkPin = function (type, x, y, sts, lks, ob) {
   bodies.forEach(function (b) { b.setAwake(true); });
   this.pins.push(pin); return pin;
 };
+Sim.prototype.platforms = function () { return this.movers.concat(this.rotors, this.props).map(function (o) { return o.body; }); };
 // level bodies a pin can be stuck into: gliding platforms, rotors, see-saw planks and the loose level crates (the pin then rides on the body and hinges what is drawn over it)
 Sim.prototype.platformsAt = function (x, y) {
   var out = [], tol = 5;
@@ -928,9 +590,23 @@ Sim.prototype.platformsAt = function (x, y) {
 Sim.prototype.addPinAt = function (x, y) {
   if (this.pins.length >= 40) return null;
   var hits = this.strokesAt(x, y), lks = this.ropeLinksAt(x, y, 10), plat = this.platformsAt(x, y), n = hits.length + lks.length + plat.length, px = x, py = y;
+  var rod = hits[hits.length - 1];
+  if (rod && rod.kind === 'line') {                       // snap to the nearest point of the rod so that the pin really lies on it
+    var l = this.localOf(rod, x, y), bd = 1e9, at = l;
+    for (var i = 0; i + 1 < rod.loc.length; i++) {
+      var a0 = rod.loc[i], a1 = rod.loc[i + 1], ex = a1[0] - a0[0], ey = a1[1] - a0[1], q2 = ex * ex + ey * ey, u = q2 < 1e-9 ? 0 : Math.max(0, Math.min(1, ((l[0] - a0[0]) * ex + (l[1] - a0[1]) * ey) / q2)), q = [a0[0] + ex * u, a0[1] + ey * u], d = Math.hypot(q[0] - l[0], q[1] - l[1]);
+      if (d < bd) { bd = d; at = q; }
+    }
+    at = this.worldOf(rod, at[0], at[1]); px = at[0]; py = at[1];
+  }
   if (!hits.length && lks.length === 1) { var e = this.linkEnds(lks[0].rec.links[lks[0].k]), dx = e[1][0] - e[0][0], dy = e[1][1] - e[0][1], l2 = dx * dx + dy * dy, t = l2 < 1e-9 ? 0 : Math.max(0, Math.min(1, ((x - e[0][0]) * dx + (y - e[0][1]) * dy) / l2)); px = e[0][0] + dx * t; py = e[0][1] + dy * t; }
   if (n >= 1) return this._mkPin('hinge', px, py, hits, lks, plat.slice(0, 1));        // on an object / rope / moving platform: hinges it with what is drawn over it next (not fixed to the background)
   return this._mkPin('peg', x, y, [], []);
+};
+Sim.prototype.nearestPin = function (x, y, r) { var b = null, bd = r, self = this; this.pins.forEach(function (p) { var q = self.pinPos(p), d = Math.hypot(q[0] - x, q[1] - y); if (d <= bd) { bd = d; b = p; } }); return b; };
+Sim.prototype.usePin = function (x, y) {               // the pin tool: pressing on a pin takes it out ('removed'), anywhere else sets one (the pin, or null when there are too many)
+  var near = this.nearestPin(x, y, 13); if (near) { this.removePin(near); return 'removed'; }
+  return this.addPinAt(x, y);
 };
 Sim.prototype.removePin = function (pin) {
   var i = this.pins.indexOf(pin); if (i < 0) return false;
@@ -990,7 +666,7 @@ Sim.prototype.step = function () {
   var p = this.ball.getPosition(); this.bx = p.x * S; this.by = p.y * S;
   var bv = this.ball.getLinearVelocity(), bsp = Math.hypot(bv.x, bv.y);
   if (bsp > 14) this.ball.setLinearVelocity(Vec2(bv.x * 14 / bsp, bv.y * 14 / bsp));
-  if (!this.killed) for (var si = 0; si < this.lv.spikes.length; si++) { var sk = this.lv.spikes[si]; if (this.bx > sk.x0 - 4 && this.bx < sk.x1 + 4 && this.by + BALL_R > sk.top + 2) { this.killed = true; this.events.push('ouch'); this.ball.setLinearVelocity(Vec2(0, 0)); this.ball.setActive(false); } }
+  if (!this.killed) for (var si = 0; si < this.lv.spikes.length; si++) { var sk = this.lv.spikes[si]; if (this.bx > sk.x0 - 4 && this.bx < sk.x1 + 4 && this.by + BALL_R > sk.top + 2 && this.by - BALL_R < sk.y) { this.killed = true; this.events.push('ouch'); this.ball.setLinearVelocity(Vec2(0, 0)); this.ball.setActive(false); } }
   if (!this.killed) {                                    // deadly: spinning blades and patrolling spike blocks
     for (var ri = 0; ri < this.rotors.length; ri++) {
       var ro = this.rotors[ri]; if (!ro.r.deadly) continue;
@@ -1024,6 +700,7 @@ Sim.prototype.step = function () {
       }
     }
   }
+  if (this.gates.length) this.checkGates();
   var order = this.lv.order;
   for (var i = 0; i < this.stars.length; i++) {
     var s = this.stars[i];
@@ -1033,56 +710,90 @@ Sim.prototype.step = function () {
     }
   }
   if (this.next >= order.length) this.won = true;
-  for (var k = this.strokes.length - 1; k >= 0; k--) { var sp = this.strokes[k].body.getPosition(); if (sp.y * S > H + 500 || sp.x * S < -400 || sp.x * S > W + 400) this.removeStroke(this.strokes[k]); }
+  for (var k = this.strokes.length - 1; k >= 0; k--) { var sp = this.strokes[k].body.getPosition(); if (sp.y * S > this.h + 500 || sp.x * S < -400 || sp.x * S > this.w + 400) this.removeStroke(this.strokes[k]); }
 };
-Sim.prototype.dead = function () { return this.killed || this.by > H + 60 || this.by < -1500; };
+/* press on the ball: +3 m/s along its velocity (toward the nearest star's side and up when almost at rest), at most every 15 steps. -> the push direction, or null while it cools down */
+Sim.prototype.press = function () {
+  if (this.simT - this.pressT < 15) return null;
+  this.pressT = this.simT;
+  var b = this.ball, v = b.getLinearVelocity(), sp = Math.hypot(v.x, v.y), dx, dy;
+  if (sp > 0.5) { dx = v.x / sp; dy = v.y / sp; }
+  else {
+    var tgt = null, bd = 1e9; this.stars.forEach(function (s) { var d = Math.abs(s.x - this.bx); if (!s.got && d < bd) { bd = d; tgt = s; } }, this);
+    dx = (tgt && tgt.x < this.bx ? -1 : 1) * 0.86; dy = -0.5;
+  }
+  var nvx = v.x + dx * 3, nvy = v.y + dy * 3, ns = Math.hypot(nvx, nvy);
+  if (ns > 14) { nvx *= 14 / ns; nvy *= 14 / ns; }
+  b.setLinearVelocity(Vec2(nvx, nvy)); b.setAwake(true);
+  return [dx, dy];
+};
+/* one step of a plan (planner.js), done the way the page does it for the player: see "plan events" in planner.js */
+Sim.prototype.apply = function (e) {
+  if (e.type === 'stroke') return this.addStroke(e.raw);
+  if (e.type === 'pin') { var np = this.usePin(e.x, e.y); return np === 'removed' ? null : np; }
+  if (e.type === 'press') return this.press();
+  if (e.type === 'cut') return this.cutRope();
+  if (e.type === 'swipe') return this.cutAt(e.p, e.q).length > 0;
+  if (e.type === 'erase') { var id = e.id, st = this.strokes.filter(function (q) { return q.id === id; })[0]; return st ? this.removeStroke(st) : false; }
+  if (e.type === 'unpin') { var pin = this.nearestPin(e.x, e.y, 1); return pin ? this.removePin(pin) : false; }
+  return null;
+};
+Sim.prototype.dead = function () { return this.killed || this.by > this.h + 60 || this.by < -1500; };
 function bstate(b) { var p = b.getPosition(), v = b.getLinearVelocity(); return { x: p.x * S, y: p.y * S, a: b.getAngle(), vx: v.x * S, vy: v.y * S, w: b.getAngularVelocity() }; }
 function bset(b, s) { b.setPosition(V(s.x, s.y)); b.setAngle(s.a); b.setLinearVelocity(Vec2(s.vx / S, s.vy / S)); b.setAngularVelocity(s.w); b.setAwake(true); }
 Sim.prototype.snapshot = function () {
   var self = this;
+  var plat = this.platforms(), lp = function (e) { return e ? { x: e.lp.x, y: e.lp.y } : null; };
   var sa = function (a) { if (!a) return null; return { kind: a.kind, also: (a.also || []).map(function (q) { return q.id; }), sid: a.st ? a.st.id : 0, lx: a.lx, ly: a.ly, px: a.pin ? a.pin.x : 0, py: a.pin ? a.pin.y : 0 }; };
-  return { next: this.next, simT: this.simT, ball: bstate(this.ball), rope: !!this.rope, won: this.won, portCd: this.portCd,
-    ropes: this.ropes.map(function (r) { return { level: r.level, cut: r.cut, spec: r.level ? null : { P: r.spec.P, attA: sa(r.attA), attB: sa(r.attB) }, links: r.links.map(function (b) { return b ? bstate(b) : null; }) }; }),
+  return { next: this.next, simT: this.simT, ball: bstate(this.ball), rope: !!this.rope, won: this.won, portCd: this.portCd, pressT: this.pressT,
+    ropes: this.ropes.map(function (r) { return { level: r.level, cut: r.cut, spec: r.level ? null : { P: r.spec.P, attA: sa(r.attA), attB: sa(r.attB), ends: [lp(r.endA), lp(r.endB)] }, links: r.links.map(function (b) { return b ? bstate(b) : null; }) }; }),
     got: this.stars.map(function (s) { return s.got; }),
     props: this.props.map(function (p) { return bstate(p.body); }),
-    rot: this.rotors.map(function (r) { return r.body.getAngle(); }), killed: this.killed,
-    pins: this.pins.map(function (p) { return { type: p.type, x: p.x, y: p.y, sids: p.sts.map(function (q) { return q.id; }), lks: p.lk.map(function (l) { return { ri: self.ropes.indexOf(l.rec), k: l.k }; }) }; }),
+    rot: this.rotors.map(function (r) { return r.body.getAngle(); }), cd: this.springs.map(function (o) { return o.cd; }), killed: this.killed, gates: this.gates.map(function (o) { return o.open; }),
+    pins: this.pins.map(function (p) { var q = self.pinPos(p); return { type: p.type, x: q[0], y: q[1], ob: p.ob.map(function (b) { return plat.indexOf(b); }), sids: p.sts.map(function (q) { return q.id; }), lks: p.lk.map(function (l) { return { ri: self.ropes.indexOf(l.rec), k: l.k }; }) }; }),
     strokes: this.strokes.map(function (st) { var o = bstate(st.body); o.geom = st.geom; o.id = st.id; o.color = st.color; o.seed = st.seed; return o; }) };
 };
 Sim.prototype.restore = function (snap) {
   var self = this;
-  bset(this.ball, snap.ball);
+  bset(this.ball, snap.ball); this.simT = snap.simT; this.next = snap.next || 0; this.portCd = snap.portCd || 0; this.pressT = snap.pressT == null ? -999 : snap.pressT;
   this.props.forEach(function (p, i) { if (snap.props[i]) bset(p.body, snap.props[i]); });
-  (snap.pins || []).forEach(function (pp) { if (pp.type === 'peg') self._mkPin('peg', pp.x, pp.y, [], []); });
+  (snap.rot || []).forEach(function (a, i) { if (self.rotors[i]) self.rotors[i].body.setAngle(a); });
+  (snap.cd || []).forEach(function (c, i) { if (self.springs[i]) self.springs[i].cd = c; });
+  if (this.movers.length) this.placeMovers();
+  // Pins are joined with exactly the bodies they held, everything standing where it stood: strokes, then pegs (rope ends may hang on them), ropes, hinges.
+  function stroke(id) { return self.strokes.filter(function (q) { return q.id === id; })[0]; }
+  function held(pp) { return pp.sids.map(stroke).filter(Boolean); }
+  function links(pp) { return (pp.lks || []).map(function (l) { var rec = self.ropes[l.ri]; return rec && rec.links[l.k] ? { rec: rec, k: l.k } : null; }).filter(Boolean); }
+  var plat = this.platforms(), pegs = [], order = [];
   snap.strokes.forEach(function (s) { self.addGeom(s.geom, { id: s.id, color: s.color, seed: s.seed }, s); });
-  this.portCd = snap.portCd || 0;
+  (snap.pins || []).forEach(function (pp, i) { if (pp.type === 'peg') pegs.push({ i: i, pp: pp, pin: order[i] = self._mkPin('peg', pp.x, pp.y, held(pp), []) }); });
   (snap.ropes || []).forEach(function (rs) {
     var rec;
     if (rs.level) { rec = self.ropes.filter(function (r) { return r.level; })[0]; if (!rec) return; if (rs.cut) { rec.cut = true; self.rope = null; } }
     else {
       var mk = function (a) {
         if (!a) return null; if (a.kind === 'static') return { kind: 'static' };
-        if (a.kind === 'peg') { var pg = self.pins.filter(function (p) { return p.type !== 'hinge' && Math.hypot(p.x - a.px, p.y - a.py) < 1.5; })[0]; return pg ? { kind: 'peg', pin: pg } : null; }
-        var st = self.strokes.filter(function (q) { return q.id === a.sid; })[0]; var also = (a.also || []).map(function (id) { return self.strokes.filter(function (q) { return q.id === id; })[0]; }).filter(Boolean); return st ? { kind: 'stroke', st: st, lx: a.lx, ly: a.ly, also: also } : null;
+        if (a.kind === 'peg') { var pg = self.pins.filter(function (p) { return Math.hypot(p.x - a.px, p.y - a.py) < 1.5; })[0]; return pg ? { kind: 'peg', pin: pg } : null; }
+        var st = stroke(a.sid); return st ? { kind: 'stroke', st: st, lx: a.lx, ly: a.ly, also: (a.also || []).map(stroke).filter(Boolean) } : null;
       };
-      rec = self.addRope(null, null, mk(rs.spec.attA), mk(rs.spec.attB), rs.spec.P); if (!rec) return;
+      rec = self.addRope(null, null, mk(rs.spec.attA), mk(rs.spec.attB), rs.spec.P, rs.spec.ends); if (!rec) return;
     }
     rs.links.forEach(function (ls, k) { if (!rec.links[k]) return; if (ls) bset(rec.links[k], ls); else { try { self.world.destroyBody(rec.links[k]); } catch (e) {} rec.links[k] = null; rec.cut = true; } });
   });
-  (snap.pins || []).forEach(function (pp) {
+  pegs.forEach(function (g) { links(g.pp).forEach(function (l) { g.pin.joints.push(self.world.createJoint(new planck.RevoluteJoint({}, g.pin.anchor, l.rec.links[l.k], V(g.pin.x, g.pin.y)))); g.pin.lk.push(l); }); });
+  (snap.pins || []).forEach(function (pp, i) {
     if (pp.type === 'peg') return;
-    var sts = pp.sids.map(function (id) { return self.strokes.filter(function (q) { return q.id === id; })[0]; }).filter(Boolean);
-    var lks = (pp.lks || []).map(function (l) { var rec = self.ropes[l.ri]; return rec && rec.links[l.k] ? { rec: rec, k: l.k } : null; }).filter(Boolean);
-    var n = sts.length + lks.length;
-    if (pp.type === 'hinge' ? n >= 1 : n === 1) self._mkPin(pp.type, pp.x, pp.y, sts, lks);
+    var sts = held(pp), lks = links(pp), ob = (pp.ob || []).map(function (k) { return plat[k]; }).filter(Boolean);
+    if (sts.length + lks.length + ob.length) order[i] = self._mkPin(pp.type, pp.x, pp.y, sts, lks, ob);
   });
+  this.pins = order.filter(Boolean);
   if (!snap.rope && this.rope) this.rope = null;
   this.stars.forEach(function (s, i) { s.got = !!snap.got[i]; });
-  (snap.rot || []).forEach(function (a, i) { if (self.rotors[i]) self.rotors[i].body.setAngle(a); });
-  this.next = snap.next || 0; this.simT = snap.simT; if (this.movers.length) this.placeMovers(); var p = this.ball.getPosition(); this.bx = p.x * S; this.by = p.y * S;
+  (snap.gates || []).forEach(function (open, i) { if (open) self.openGate(self.gates[i]); });
+  var p = this.ball.getPosition(); this.bx = p.x * S; this.by = p.y * S;
   this.events = [];
 };
 
-window.DP = { ropeTune: ROPE_TUNE, setRopeDens: function (v, lv) { ROPE_DENS = v; if (lv !== undefined) ROPE_DENS_LEVEL = lv; }, STROKE_MAX: STROKE_MAX, W: W, H: H, S: S, BALL_R: BALL_R, STAR_R: STAR_R, MAXBODIES: MAXBODIES, genLevel: genLevel, Sim: Sim, makeGeom: makeGeom, pathLen: pathLen, mulberry32: mulberry32, hash2: hash2, V: V,
+window.DP = { ropeTune: ROPE_TUNE, setRopeDens: function (v, lv) { ROPE_DENS = v; if (lv !== undefined) ROPE_DENS_LEVEL = lv; }, STROKE_MAX: STROKE_MAX, W: W, H: H, S: S, BALL_R: BALL_R, STAR_R: STAR_R, MAXBODIES: MAXBODIES, Sim: Sim, makeGeom: makeGeom, pathLen: pathLen, mulberry32: mulberry32, hash2: hash2, r12: r12, V: V,
   distSeg: distSeg, inPoly: inPoly, decompose: decompose, area2: area2, rdp: rdp };
 })();

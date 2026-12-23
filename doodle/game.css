@@ -11,7 +11,7 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background:
 .btn.go { background: #cdeccb; border-color: #3a9a4a; }
 .stage { position: relative; flex: 1 1 auto; min-height: 0; border: 2px solid #b8a27a; border-radius: 4px; overflow: hidden; background: #f6efdc; }
 .stage canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: crosshair; }
-.status { min-height: 18px; max-height: 34px; overflow: hidden; font-size: 12px; line-height: 1.3; padding: 0 4px; }
+.status { min-height: 18px; max-height: 50px; overflow: hidden; font-size: 12px; line-height: 1.3; padding: 0 4px; }
 
 .ns { display: inline-block; font-style: normal; width: 18px; height: 18px; line-height: 18px; text-align: center; border-radius: 50%; border: 2px solid var(--c, #888); color: var(--c, #888); background: #fffaf0; margin: 0 1px; font-size: 11px; opacity: .75; }
 .ns.done { background: var(--c); color: #fff; opacity: 1; }
@@ -22,9 +22,9 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background:
 .btn.sm { padding: 3px 7px; min-height: 26px; }
 .btn.sm:disabled { opacity: .35; cursor: default; }
 .lvpill { cursor: pointer; font-family: inherit; color: inherit; }
-#picker { display: none; position: absolute; left: 6px; top: 6px; z-index: 5; max-width: calc(100% - 12px); background: #fffaf0; border: 2px solid #8c6a46; border-radius: 10px; padding: 8px; box-shadow: 0 3px 10px rgba(0,0,0,.25); }
+#picker { display: none; flex-direction: column; position: absolute; left: 6px; top: 6px; z-index: 5; max-width: calc(100% - 12px); max-height: calc(100% - 12px); background: #fffaf0; border: 2px solid #8c6a46; border-radius: 10px; padding: 8px; box-shadow: 0 3px 10px rgba(0,0,0,.25); }
 #ptitle { font-size: 12px; font-weight: 700; margin-bottom: 6px; }
-#pgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); gap: 5px; max-width: 360px; max-height: 240px; overflow: auto; }
+#pgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); gap: 5px; width: 338px; max-width: 100%; min-height: 0; max-height: 240px; overflow: auto; }
 .lvb { font: 700 12px/1 inherit; min-height: 32px; border: 2px solid #b8a27a; border-radius: 8px; background: #fff; cursor: pointer; touch-action: manipulation; }
 .lvb.cleared { background: #d8f0d4; border-color: #3a9a4a; }
 .lvb.cur { background: #ffd8a8; border-color: #e2573a; }

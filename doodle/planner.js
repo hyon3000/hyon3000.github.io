@@ -1,10 +1,16 @@
-/* Doodle - auto-solver planner (used by Help > Cheat > Solve Automatically / Give a Hint).
-   It searches over candidate drawings in COPIES of the physics world (DP.Sim restored from a snapshot, same planck.js code, no rendering)
-   and returns a plan: a list of strokes to draw plus an optional rope-cut time. The page then executes the plan like a player (draw / cut only).
-   The search is a generator so that the page can run it in time slices (never freezing the UI for long). */
+/* Doodle - auto-solver planner (Help > Cheat > Solve Automatically / Give a Hint).
+   It tries out drawings and presses in COPIES of the physics world (DP.Sim restored from a snapshot, same planck.js code, no rendering) and returns a plan:
+   what to draw, pin, erase, cut and press, and at which step. The page then does exactly that, like a player.
+   First the cheap ideas for the whole course (a plank over a pit, a ramp up a wall ...). When they do not reach every star, one star at a time from wherever the ball is:
+   ride.js (a track to the star and presses on the ball), then carry.js (lift the ball in a pegged bowl and take it there).
+   The search is a generator, so that the page can run it in slices and never freezes.
+
+   Plan events: { t: steps after the snapshot, type: 'stroke' (raw) | 'pin' (x, y) | 'cut' | 'press' | 'erase' (id of the stroke) | 'unpin' (x, y) |
+   'swipe' (p, q: a short drag of the eraser that cuts a drawn rope; never over a drawing or a pin, which it would take along) }.
+   Events of one step happen in list order, before that step is simulated. Before the start (world not running) everything at t = 0 is drawn first, then the run starts. */
 (function () {
 'use strict';
-var DP = window.DP, ctl = { deadline: Infinity };
+var DP = window.DP, ctl = { deadline: Infinity, steps: 0, errors: [], why: [], limit: Infinity };         // deadline: when the current slice ends; steps: simulated steps so far, by their price (a budget that does not depend on the machine); errors: what went wrong in a job; why: why the bowl did not get to the star (the last search); limit: at how many steps the job that runs now is given up
 function now() { return (window.performance || Date).now(); }
 
 function line(x0, y0, x1, y1) {
@@ -12,433 +18,216 @@ function line(x0, y0, x1, y1) {
   for (var i = 0; i <= n; i++) pts.push([x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n]);
   return pts;
 }
-function box(cx, by, s) {                // closed square standing on y=by
-  var h = s / 2, c = [[cx - h, by - s], [cx + h, by - s], [cx + h, by], [cx - h, by], [cx - h, by - s]], pts = [];
-  for (var i = 0; i < 4; i++) { var a = c[i], b = c[i + 1], n = Math.max(1, Math.round(s / 5)); for (var k = 0; k < n; k++) pts.push([a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n]); }
-  pts.push(c[4].slice());
-  return pts;
-}
+function poly(c) { var pts = [c[0].slice()]; for (var i = 1; i < c.length; i++) pts = pts.concat(line(c[i - 1][0], c[i - 1][1], c[i][0], c[i][1]).slice(1)); return pts; }
+function box(cx, by, s) { var h = s / 2; return poly([[cx - h, by - s], [cx + h, by - s], [cx + h, by], [cx - h, by], [cx - h, by - s]]); }      // closed square standing on y = by
 function dur(raw) { return Math.max(30, Math.min(80, Math.round(DP.pathLen(raw) / 5))); }
 
-function variants(f, lv) {
-  var Y = lv.Y1, V = [];
-  var bridge = function (e, dy) { return [line(f.x0 - e, Y - dy, f.x1 + e, Y - dy)]; };
-  if (f.type === 'pit') {
-    if (f.variant === 'plain' || f.variant === 'bounce') V = [bridge(36, 9), bridge(56, 7), bridge(24, 10), bridge(70, 12), []];
-    else if (f.variant === 'jet') V = [[], bridge(36, 9)];
-    else {                                    // seesaw: leave alone, bridge over it, or add a counterweight on the right half
-      var cx = (f.x0 + f.x1) / 2, w = f.x1 - f.x0;
-      V = [[], bridge(36, 9)];
-      [44, 64, 84].forEach(function (s) { V.push([box(cx + w / 4, Y - 7, s)]); });
-      [64, 90].forEach(function (s) { V.push([box(cx + w / 3, Y - 7, s)]); });
-    }
-  } else if (f.type === 'wall') {
-    var ups = [36, 44, 28, 52].map(function (a) { var run = f.h / Math.tan(a * Math.PI / 180); return line(f.x0 - run - 6, Y - 5, f.x0 + 8, f.top - 5); });
-    ups.forEach(function (u) { V.push([u]); });
-    [36, 44, 28].forEach(function (a) {          // one bent stroke: up the ramp, along the top, (down the far side)
-      var run = f.h / Math.tan(a * Math.PI / 180), pts = line(f.x0 - run - 6, Y - 5, f.x0 + 4, f.top - 5);
-      if (f.end) { V.push([pts.concat(line(f.x0 + 4, f.top - 5, 1150, f.top - 5))]); return; }
-      var run2 = Math.min(f.h / Math.tan(25 * Math.PI / 180), 60);
-      V.push([pts.concat(line(f.x0 + 4, f.top - 5, f.x1 - 4, f.top - 5), line(f.x1 - 4, f.top - 5, f.x1 + run2, Y - 5))]);
-      V.push([pts.concat(line(f.x0 + 4, f.top - 5, f.x1 + 6, f.top - 5))]);
-    });
-    if (!f.end) { var run2 = Math.min(f.h / Math.tan(25 * Math.PI / 180), 60), dn = line(f.x1 - 8, f.top - 5, f.x1 + run2, Y - 5); ups.forEach(function (u) { V.push([u, dn]); }); }
-    var nx = f.end ? null : lv.features.filter(function (g) { return g.x0 > f.x1 && g.x0 - f.x1 < 300 && (g.type === 'spikes' || g.type === 'pit' || g.type === 'rotor'); })[0];
-    if (nx) [36, 28].forEach(function (a) {      // one long stroke: ramp up, deck over the next hazard at wall-top height, ramp down behind it
-      var run = f.h / Math.tan(a * Math.PI / 180), run3 = Math.min(f.h / Math.tan(25 * Math.PI / 180), 90), pts = line(f.x0 - run - 6, Y - 5, f.x0 + 4, f.top - 5).concat(line(f.x0 + 4, f.top - 5, nx.x1 + 12, f.top - 5), line(nx.x1 + 12, f.top - 5, nx.x1 + 12 + run3, Y - 5));
-      if (DP.pathLen(pts) <= DP.STROKE_MAX - 10) V.push([pts]);
-    });
-  } else if (f.type === 'spikes') {              // a hump over the spikes: ramp up, deck above the spikes, ramp down
-    [[55, 30], [80, 30], [45, 34], [100, 32]].forEach(function (q) { V.push([line(f.x0 - q[0], Y - 4, f.x0 - 6, Y - q[1]).concat(line(f.x0 - 6, Y - q[1], f.x1 + 6, Y - q[1]), line(f.x1 + 6, Y - q[1], f.x1 + q[0], Y - 4))]); });
-    V.push([]);
-  } else V = [[]];                            // crates / dominoes / boost / rotor: try without help first, random strokes otherwise
-  return V;
+/* ---- jobs: independent physics runs, pure functions of (level, snapshot, arguments). The page computes them in workers when it can (planpool.js). ---- */
+var jobs = {};
+function tick(sim) { sim.step(); ctl.steps += price(sim); if (ctl.steps > ctl.limit) throw new Error('too dear'); }
+/* what the last step cost, in steps of a world without drawings. What makes a step dear are the extra looks of the physics engine at things that would pass through each other within the step (a loose plank
+   that rocks on the ground, a line that is pressed against it): after each of them every contact is worked out again. The engine counts them per contact.
+   A drawn rope costs two steps per link. */
+function price(sim) {
+  var rope = sim.ropes.length ? sim.ropeSegCount() * 2 : 0; if (!sim.strokes.length) return 1 + rope;
+  var extra = 0, n = 0;
+  for (var c = sim.world.getContactList(); c; c = c.getNext()) { n++; extra += c.m_toiCount || 0; }
+  return 1 + rope + extra * n / 8;
 }
-
-function buildEvents(cons, running) {
-  var strokes = [];
-  cons.picks.forEach(function (vi, fi) { cons.vars[fi][vi].forEach(function (r) { strokes.push(r); }); });
-  cons.extras.forEach(function (r) { strokes.push(r); });
-  var ev = [], t = 0;
-  strokes.forEach(function (raw) { if (running) t += dur(raw); ev.push({ t: t, type: 'stroke', raw: raw }); });
-  if (cons.cut != null) ev.push({ t: cons.cut, type: 'cut' });
-  ev.sort(function (a, b) { return a.t - b.t; });
-  return ev;
-}
-
-function* rollout(lv, snap, events, maxSteps, pool) {
-  if (pool) {                                   // worker pool (planpool.js): same run computed elsewhere; fall through to the run here if it cannot
-    var job = pool.want(snap, events, maxSteps);
+/* rollout: { events, maxSteps, until, dear }: dear: price at which to give up; run the events until every star is taken (until 'star': the next one) or nothing happens any more. -> { ok, why, steps, got, bx, by, stars: [step at which each star was taken] } */
+jobs.rollout = function* (lv, snap, a) {
+  var sim = new DP.Sim(lv, snap), ei = 0, still = 0, s, events = a.events, max = a.maxSteps || 1800, bx = sim.bx, by = sim.by, moved = 0, next = sim.next, stars = [], c0 = ctl.steps;
+  function end(why) { return { ok: sim.won || why === 'star', why: why, steps: s, simSteps: ctl.steps - c0, got: sim.next, bx: sim.bx, by: sim.by, stars: stars }; }
+  for (s = 0; s < max;) {
+    while (ei < events.length && events[ei].t <= s) sim.apply(events[ei++]);
+    tick(sim); s++;
+    if (sim.next > next) { next = sim.next; stars.push(s); }
+    if (sim.won) return end('won'); if (stars.length && a.until === 'star') return end('star'); if (sim.wrong) return end('wrong'); if (sim.dead()) return end('fall');
+    if (Math.abs(sim.bx - bx) + Math.abs(sim.by - by) > 6) { bx = sim.bx; by = sim.by; moved = s; }
+    if (ei >= events.length && !sim.rope) { if (s - moved > 210) return end('stalled'); var v = sim.ball.getLinearVelocity(); if (Math.abs(v.x) + Math.abs(v.y) < 0.2) { if (++still > 90) return end('stuck'); } else still = 0; }
+    if (a.dear && ctl.steps - c0 > a.dear) return end('timeout');
+    if ((s & 3) === 0 && now() > ctl.deadline) yield;
+  }
+  return end('timeout');
+};
+function* run(pool, lv, snap, name, args) {         // one job: from a worker when there is one, here otherwise
+  if (pool) {
+    var job = pool.want(snap, name, args);
     if (job) {
       while (pool.waiting(job)) yield;
-      if (job.done) { if (now() > ctl.deadline) yield; return Object.assign({}, job.result); }     // a copy: callers add to the result
+      if (job.done) { if (now() > ctl.deadline) yield; ctl.steps += job.result && job.result.simSteps || 0; return Object.assign({}, job.result); }        // a copy: callers may add to it
     }
   }
-  var sim = new DP.Sim(lv, snap), ei = 0, maxX = sim.bx, still = 0, s, lastProg = 0, anchor = sim.bx;
-  for (s = 0; s < maxSteps; s++) {
-    while (ei < events.length && events[ei].t <= s) { var e = events[ei++]; if (e.type === 'stroke') sim.addStroke(e.raw); else if (e.type === 'pin') sim.addPinAt(e.x, e.y); else if (e.type === 'erase') e.ns.map(function (k) { return sim.strokes[k]; }).forEach(function (q) { if (q) sim.removeStroke(q); }); else sim.cutRope(); }
-    sim.step();
-    if (sim.bx > maxX) maxX = sim.bx;
-    if (sim.bx > anchor + 4) { anchor = sim.bx; lastProg = s; }
-    if (s - lastProg > 210 && !sim.rope && ei >= events.length) return { ok: false, why: 'stalled', steps: s, maxX: maxX, got: sim.next };
-    if (sim.wrong) return { ok: false, why: 'wrong', steps: s, maxX: maxX, got: sim.next };
-    if (sim.won) return { ok: true, steps: s + 1, maxX: maxX, got: sim.stars.length };
-    if (sim.dead()) return { ok: false, why: 'fall', steps: s, maxX: maxX, got: sim.next };
-    var v = sim.ball.getLinearVelocity();
-    if (!sim.rope && Math.abs(v.x) + Math.abs(v.y) < 0.2) { if (++still > 90) return { ok: false, why: 'stuck', steps: s, maxX: maxX, got: sim.next }; } else still = 0;
-    if ((s & 31) === 31 && now() > ctl.deadline) yield;
-  }
-  return { ok: false, why: 'timeout', steps: s, maxX: maxX, got: sim.next };
+  return yield* jobs[name](lv, snap, args);
 }
-function rolloutSync(lv, snap, events, maxSteps) {
-  ctl.deadline = Infinity;
-  var g = rollout(lv, snap, events, maxSteps), r;
-  do { r = g.next(); } while (!r.done);
-  return r.value;
-}
-function hint(pool, list, f) {                  // tell the pool which runs the loop that follows will ask for, in order (built only when a worker is free)
+function hint(pool, list, f) {                      // tell the pool which jobs the loop that follows will ask for, in order; f(x) -> { S, name, args } is only called when a worker is free
   if (pool) pool.hint(list.map(function (x) { return function () { return f(x); }; }));
 }
-function score(r) { return r.got * 3000 + r.maxX; }
-function clone(c) { return { picks: c.picks.slice(), vars: c.vars, extras: c.extras.slice(), cut: c.cut }; }
+function sync(gen) { ctl.deadline = Infinity; var r; do { r = gen.next(); } while (!r.done); return r.value; }
 
+function wide(lv) { return lv.w || DP.W; }
+/* ---- simple ideas for the whole course, before the start ---- */
+function ideas(f, lv, dir) {                        // drawings that may help with one obstacle; dir: +1 the ball comes from the left, -1 from the right
+  var V = [[]], yl = f.y0 != null ? f.y0 : f.y, yr = f.y1 != null ? f.y1 : f.y;
+  var gy = function (x) { return lv.gy(Math.max(0, Math.min(wide(lv), x)), Math.min(yl, yr) - 20); };
+  if (f.type === 'pit') {
+    [[36, 9], [56, 7], [24, 10], [70, 12]].forEach(function (q) { V.push([line(f.x0 - q[0], yl - q[1], f.x1 + q[0], yr - q[1])]); });
+    if (f.variant === 'seesaw') { var cx = (f.x0 + f.x1) / 2, w = f.x1 - f.x0; [[4, 44], [4, 64], [4, 84], [3, 64], [3, 90]].forEach(function (q) { V.push([box(cx + dir * w / q[0], yl - 7, q[1])]); }); }
+    else V.push(V.shift());                         // an open pit: a plank first, nothing last
+  } else if (f.type === 'wall') {
+    var xn = dir > 0 ? f.x0 : f.x1, xf = dir > 0 ? f.x1 : f.x0, h = (dir > 0 ? yl : yr) - f.top, hf = (dir > 0 ? yr : yl) - f.top;
+    if (h < 8) return V;
+    var ends = f.end || f.x0 <= 2 || f.x1 >= wide(lv) - 2;
+    [36, 44, 28, 52].forEach(function (a) {
+      var run = h / Math.tan(a * Math.PI / 180), xs = xn - dir * (run + 6), up = [[xs, gy(xs) - 5], [xn + dir * 8, f.top - 5]];
+      V.push([poly(up)]);
+      if (ends || a === 52) return;
+      var run2 = Math.min(hf / Math.tan(25 * Math.PI / 180), 60);
+      if (hf > 8) V.push([poly(up.concat([[xf - dir * 4, f.top - 5], [xf + dir * run2, gy(xf + dir * run2) - 5]]))]);
+      V.push([poly(up.concat([[xf + dir * 6, f.top - 5]]))]);
+    });
+    V.push(V.shift());
+  } else if (f.type === 'spikes') {
+    var ym = Math.min(yl, yr);
+    [[55, 30], [80, 30], [45, 34], [100, 32]].forEach(function (q) { var a = gy(f.x0 - q[0]) - 4, b = gy(f.x1 + q[0]) - 4, y = ym - q[1]; if (Math.min(a, b) > y - 12) V.push([poly([[f.x0 - q[0], a], [f.x0 - 6, y], [f.x1 + 6, y], [f.x1 + q[0], b]])]); });      // at the bottom of a valley it would only get stuck
+    V.push(V.shift());
+  }
+  return V;
+}
+/* hill climbing over one idea per obstacle and the time of the rope cut. first: drawings that are there anyway (weights on buttons).
+   Few and short runs only: when these ideas work, they do so within the first five (the first one, when there are several stars), and every loose plank lying on the ground makes a run slower
+   (work counts the steps by their price: a limit that does not depend on the machine).
+   -> a plan for the whole course, or for the first stars of it, or null */
+function* simple(lv, snap, opts, over, first) {
+  var feats = lv.features, dir = lv.stars[lv.order[snap.next]].x >= snap.ball.x ? 1 : -1, pool = opts.pool, goal = -1, way = null, part = null, runs = 0, work = 0, budget = over;
+  var most = 5; over = function () { return runs >= most || work > 25000 || part || budget(); };
+  var vars = feats.map(function (f) { return ideas(f, lv, dir); });
+  function clone(c) { return { picks: c.picks.slice(), cut: c.cut }; }
+  function events(c) {
+    var ev = first.slice(); c.picks.forEach(function (vi, fi) { vars[fi][vi].forEach(function (r) { ev.push({ t: 0, type: 'stroke', raw: r }); }); });
+    if (c.cut != null) ev.push({ t: c.cut, type: 'cut' });
+    return ev;
+  }
+  function job(c) { var e = events(c); return { S: snap, name: 'rollout', args: { events: e, maxSteps: Math.min(1800, Math.round(3000 / (1 + e.length))), dear: 25000 } }; }
+  function score(r) {                               // stars, then how short the way to the next one has become
+    if (r.ok) return 1e9;
+    if (r.got !== goal) { goal = r.got; var st = lv.stars[lv.order[goal]]; way = DP.free(doorless(lv), { next: goal, soft: ['props', 'movers', 'rotors'] }).field([st.x, st.y]); }
+    var w = way.to(r.bx, Math.min(r.by, (lv.h || DP.H) - 20)); return r.got * 5000 - (isFinite(w) ? w : 3000) - (r.why === 'fall' ? 150 : 0);
+  }
+  function* ev(c) {
+    var args = job(c).args, r = yield* run(pool, lv, snap, 'rollout', args), n = r.stars.length; runs++; work += r.simSteps; r.score = score(r);
+    if (n && !r.ok && r.why !== 'timeout' && r.steps - r.stars[n - 1] < 40) n--;       // lost right after its last star: that one does not count
+    if (n && (!part || n > part.n)) part = { n: n, c: c, steps: r.stars[n - 1] };
+    return r;
+  }
+  function* best(list, floor) {                     // the first that wins, else the best one above floor
+    var b = null; hint(pool, list, job);
+    for (var i = 0; i < list.length && !over(); i++) { var r = yield* ev(list[i]); if (r.ok) return { c: list[i], r: r }; if (r.score > floor && (!b || r.score > b.r.score)) b = { c: list[i], r: r }; }
+    return b;
+  }
+  function cuts(c) { var a = []; for (var t = 0; t <= 144; t += 24) if (t !== c.cut) { var q = clone(c); q.cut = t; a.push(q); } return a; }
+  function done(c, steps, got) { return { ok: true, kind: 'simple', events: events(c).filter(function (e) { return e.t < steps; }), result: { ok: true, steps: steps, got: got } }; }
+  function none(k) { return vars[k].reduce(function (a, v, i) { return v.length ? a : i; }, 0); }        // the idea "draw nothing"
+  var bare = { picks: feats.map(function (f, k) { return none(k); }), cut: snap.rope ? 0 : null }, cur = { c: bare, r: yield* ev(bare) }, b, c;
+  if (!cur.r.ok && !part) { c = { picks: feats.map(function () { return 0; }), cut: bare.cut }; b = { c: c, r: yield* ev(c) }; if (b.r.score > cur.r.score) cur = b; }
+  while (!cur.r.ok && !over()) {
+    if (cur.c.cut != null) { b = yield* best(cuts(cur.c), cur.r.score + 5); if (b) cur = b; if (cur.r.ok || over()) break; }
+    var near = feats.map(function (f, k) { return { k: k, d: Math.max(f.x0 - cur.r.bx, 0, cur.r.bx - f.x1) }; }).sort(function (p, q) { return p.d - q.d; }).slice(0, 3), list = [];
+    near.forEach(function (q) { for (var v = 0; v < vars[q.k].length; v++) if (v !== cur.c.picks[q.k]) { var c1 = clone(cur.c); c1.picks[q.k] = v; list.push(c1); } });
+    b = yield* best(list, cur.r.score + 5); if (!b) break;
+    cur = b;
+  }
+  if (!cur.r.ok) return part && done(part.c, part.steps, snap.next + part.n);
+  for (var k = 0; k < feats.length; k++) if (vars[k][cur.c.picks[k]].length && !budget()) {      // leave out every drawing the ball does not need
+    c = clone(cur.c); c.picks[k] = none(k); if (!events(c).length) continue;
+    b = yield* ev(c); if (b.ok) cur = { c: c, r: b };
+  }
+  return done(cur.c, cur.r.steps, cur.r.got);
+}
 
-/* ---- "highway": one smooth drawn track from the ball through every remaining star in order. Segments are quadratic curves with a sag (a valley between two stars lets
-   the ball pick up speed to climb to a higher one). Strokes pass through spikes / portals, so a track above the course skips most of the hazards. ---- */
-var SAGS = [40, 110, 0, 190, 280, 70];
-function clearY(lv, x) {                       // lowest y a drawn track may have at x so that it keeps ~13px (measured perpendicular to the ground) off the terrain
-  var xc = Math.max(4, Math.min(1196, x)), sl = (lv.gy(xc + 4) - lv.gy(xc - 4)) / 8, c = 13 * Math.sqrt(1 + sl * sl);
-  return lv.gy(xc) - Math.min(c, 45);
+/* ---- doors: a weight on the button of the closed door that shuts off the next star ---- */
+function doorless(lv) { return lv.gates && lv.gates.length ? Object.assign({}, lv, { gates: [] }) : lv; }
+function keys(lv, snap) {
+  if (!lv.gates || !lv.gates.length) return [];
+  var sim = new DP.Sim(lv, snap), shut = lv.gates.filter(function (g, i) { return !sim.gates[i].open; }), st = lv.stars[lv.order[snap.next]];
+  function way(open) {
+    return isFinite(DP.free(Object.assign({}, lv, { gates: shut.filter(function (g) { return open.indexOf(g) < 0; }) }), { next: snap.next, throughPortals: true, soft: ['props', 'movers', 'rotors'] }).field([st.x, st.y], { from: [sim.bx, sim.by] }).to(sim.bx, sim.by));
+  }
+  if (!shut.length || way([])) return [];
+  var one = shut.filter(function (g) { return way([g]); })[0];
+  return (one ? [one] : shut).map(function (g) { return { t: 0, type: 'stroke', raw: DP.gateKey(lv, g) }; });
 }
-function trackPoints(lv, wps, sags) {          // smooth (Catmull-Rom) curve through the waypoints with a bowed control point between each pair; a sharp valley would kill the ball's speed
-  var C = [], i, k, pts = [];
-  for (i = 0; i < wps.length; i++) {
-    C.push([wps[i].x, wps[i].y]);
-    if (i + 1 < wps.length) C.push([(wps[i].x + wps[i + 1].x) / 2, (wps[i].y + wps[i + 1].y) / 2 + sags[i]]);
-  }
-  for (i = 0; i + 1 < C.length; i++) {
-    var p0 = C[Math.max(0, i - 1)], p1 = C[i], p2 = C[i + 1], p3 = C[Math.min(C.length - 1, i + 2)], n = Math.max(3, Math.round(Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) / 6));
-    for (k = (i ? 1 : 0); k <= n; k++) {
-      var t = k / n, t2 = t * t, t3 = t2 * t, x, y;
-      x = 0.5 * (2 * p1[0] + (-p0[0] + p2[0]) * t + (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2 + (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * t3);
-      y = 0.5 * (2 * p1[1] + (-p0[1] + p2[1]) * t + (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2 + (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3);
-      x = Math.max(2, Math.min(1198, x)); y = Math.min(y, clearY(lv, x));
-      for (var fi = 0; fi < lv.features.length; fi++) { var hf = lv.features[fi]; if ((hf.type === 'spikes' || hf.type === 'portal' || hf.type === 'patrol') && x > hf.x0 - 24 && x < hf.x1 + 24) y = Math.min(y, hf.y - 62); }
-      pts.push([x, y]);
-    }
-  }
-  return pts;
-}
-function pegs(raw) {                       // a drawn track is a free body: nail it to the background with two pegs placed BEFORE the stroke is drawn (exactly two: more over-constrain the solver)
-  var n = raw.length;
-  return [{ t: 0, type: 'pin', x: raw[0][0], y: raw[0][1] }, { t: 0, type: 'pin', x: raw[n - 1][0], y: raw[n - 1][1] }];
-}
-function trackEvents(raw) {                  // the track in pieces of ~170px, every piece pegged at both ends (a long single rod sags off its two pegs; short pegged rods stay put)
-  var cuts = [0], acc = 0, i, ev = [], n = raw.length;
-  for (i = 1; i < n; i++) { acc += Math.hypot(raw[i][0] - raw[i - 1][0], raw[i][1] - raw[i - 1][1]); if (acc >= 170 && i < n - 4) { cuts.push(i); acc = 0; } }
-  cuts.push(n - 1);
-  cuts.forEach(function (c) { ev.push({ t: 0, type: 'pin', x: raw[c][0], y: raw[c][1] }); });
-  for (i = 0; i + 1 < cuts.length; i++) ev.push({ t: 0, type: 'stroke', raw: raw.slice(cuts[i], cuts[i + 1] + 1) });
-  return ev;
-}
-function* highway(lv, snap, opts, t0, st) {
-  var maxMs = opts.maxMs || 20000, maxRollouts = st.maxRollouts, R = DP.BALL_R, sim0 = new DP.Sim(lv, snap), bx = sim0.bx, by = sim0.by;
-  var order = lv.stars.map(function (s, i) { return { s: s, i: i }; }).filter(function (q) { return !snap.got[q.i]; });
-  order.sort(function (a, b) { return ((a.s.n || 1) - (b.s.n || 1)) || (a.s.x - b.s.x); });
-  if (!order.length) return null;
-  var tail = [];
-  order.forEach(function (q) {
-    var g = lv.gy(Math.max(0, Math.min(1200, q.s.x)));
-    tail.push({ x: q.s.x, y: g - q.s.y < 40 ? g - 5 : q.s.y + R + 3 });
-  });
-  var m = tail.length, sags = [], i, starts = [];
-  for (i = 0; i < m; i++) sags.push(SAGS[0]);
-  if (!snap.rope) starts.push({ p: { x: bx + 3, y: Math.min(by + R + 4, lv.gy(bx + 3) - 5) }, cut: null });
-  else {                                       // swinging ball: for each cut time, where does the falling ball cross? put the start of the track under it
-    for (var tc = 0; tc <= 90; tc += 10) {
-      var sm = new DP.Sim(lv, snap), peak = null, tr = [], s;
-      for (s = 0; s < tc; s++) sm.step();
-      sm.cutRope();
-      for (s = 0; s < 60 && !sm.dead(); s++) { sm.step(); tr.push([sm.bx, sm.by]); if (sm.by > lv.gy(Math.max(0, Math.min(1200, sm.bx))) - R) break; }
-      if (tr.length < 3) continue;
-      var pk = 0; for (s = 1; s < tr.length; s++) if (tr[s][1] < tr[pk][1]) pk = s;
-      var j = Math.min(tr.length - 1, pk + 14), pt = tr[j];
-      starts.push({ p: { x: pt[0], y: Math.min(pt[1] + R + 4, lv.gy(Math.max(0, Math.min(1200, pt[0]))) - 5) }, cut: tc });
-      if ((s & 7) === 7 && now() > ctl.deadline) yield;
-    }
-  }
-  var rng = DP.mulberry32(DP.hash2(lv.seed, lv.L * 17 + 5)), wps = null, cutAt = null, cur = null;
-  function* ev(sg, wp, cut) {
-    st.n++;
-    var raw = trackPoints(lv, [wp].concat(tail), sg), events = pegs(raw);
-    events.push({ t: 0, type: 'stroke', raw: raw });
-    if (cut != null) events.push({ t: cut, type: 'cut' });
-    var r = yield* rollout(lv, snap, events, 1800); r.score = score(r); r.events = events; if (DP.hwLog) DP.hwLog.push([cut, Math.round(wp.x), Math.round(wp.y), sg.join('/'), r.why, r.got, Math.round(r.maxX), r.steps].join(' ')); return r;
-  }
-  function fin(r) { return { ok: true, cons: null, result: r, rollouts: st.n, ms: now() - t0, events: r.events }; }
-  var wp0 = null, c0 = null;
-  for (i = 0; i < starts.length; i++) {
-    if (st.n > maxRollouts || now() - t0 > maxMs) return null;
-    var r0 = yield* ev(sags, starts[i].p, starts[i].cut);
-    if (r0.ok) return fin(r0);
-    if (!cur || r0.score > cur.score) { cur = r0; wp0 = starts[i].p; c0 = starts[i].cut; }
-  }
-  if (!cur) return null;
-  for (var pass = 0; pass < 3; pass++) {
-    var improved = false;
-    for (var seg = 0; seg < m; seg++) {
-      for (var vi = 0; vi < SAGS.length; vi++) {
-        if (SAGS[vi] === sags[seg]) continue;
-        if (st.n > maxRollouts || now() - t0 > maxMs) return null;
-        var s2 = sags.slice(); s2[seg] = SAGS[vi];
-        var r = yield* ev(s2, wp0, c0);
-        if (r.ok) return fin(r);
-        if (r.score > cur.score + 5) { cur = r; sags = s2; improved = true; }
-      }
-    }
-    if (!improved) break;
-  }
-  for (var k = 0; k < 60 && st.n <= maxRollouts && now() - t0 <= maxMs; k++) {          // random sags
-    var s3 = sags.map(function (v) { return rng() < 0.5 ? v : Math.round(rng() * 300); });
-    var r3 = yield* ev(s3, wp0, c0);
-    if (r3.ok) return fin(r3);
-    if (r3.score > cur.score) { cur = r3; sags = s3; }
-  }
+function* openDoors(lv, snap, ev) {                 // draw them and wait until the doors are open
+  var sim = new DP.Sim(lv, snap), n = function () { return sim.gates.filter(function (g) { return g.open; }).length; }, want = n() + ev.length;
+  ev.forEach(function (e) { sim.apply(e); });
+  for (var s = 1; s <= 300; s++) { tick(sim); if (sim.dead() || sim.wrong) return null; if (n() >= want) return { ok: true, kind: 'door', events: ev, result: { ok: true, steps: s, got: sim.next } }; if ((s & 3) === 0 && now() > ctl.deadline) yield; }
   return null;
 }
 
-/* ---- lift: the known trick for moving the ball to any height. One stroke = a basket around the ball joined to a lever pinned (peg) at its middle; a heavy box dropped on the far
-   end of the lever swings the basket up. At a well-chosen moment the lever and weight are erased and a pegged track is drawn under the ball (see highway). ---- */
-var LIFTS = [[100, 200, 100, 100], [60, 160, 90, 100], [120, 240, 120, 120], [80, 120, 80, 60]];
-function applyEv(sim, e) {
-  if (e.type === 'stroke') sim.addStroke(e.raw); else if (e.type === 'pin') sim.addPinAt(e.x, e.y);
-  else if (e.type === 'erase') e.ns.map(function (k) { return sim.strokes[k]; }).forEach(function (q) { if (q) sim.removeStroke(q); });
-}
-function liftEvents(lv, bx, by, v, n0) {
-  var R = DP.BALL_R, g = lv.gy(bx - 22) - 1, La = v[0], Lr = v[1], wb = v[2], hh = v[3], yp = g - 42, px = bx + 22 + La, bot = g - 3;
-  if (px + Lr > 1150 || bx - 22 < 4) return null;
-  var path = [[px + Lr, yp], [bx + 22, yp], [bx + 22, bot], [bx - 22, bot], [bx - 22, g - 38]], raw = [], i;
-  for (i = 0; i + 1 < path.length; i++) { var l = DP.line(path[i][0], path[i][1], path[i + 1][0], path[i + 1][1]); raw = raw.concat(i ? l.slice(1) : l); }
-  return [{ t: 0, type: 'pin', x: px, y: yp }, { t: 0, type: 'stroke', raw: raw }, { t: 0, type: 'stroke', raw: DP.box(px + Lr - wb / 2 - 2, yp - hh - 4, wb) }];
-}
-function obstacles(lv) {                       // axis-aligned rectangles (inflated by the ball radius + margin) of everything static / moving in the air that a track must not cross
-  var out = [], M = DP.BALL_R + 12;
-  lv.boxes.forEach(function (b) {
-    if (b.kind === 'bounce' || b.cy - b.hh > lv.Y1 + 4) return;
-    var c = Math.abs(Math.cos(b.a)), sn = Math.abs(Math.sin(b.a)), hx = b.hw * c + b.hh * sn, hy = b.hw * sn + b.hh * c;
-    if (b.cy + hy > lv.gy(b.cx) - 6 && b.kind !== 'slab' && b.kind !== 'ceil') return;
-    out.push([b.cx - hx - M, b.cy - hy - M, b.cx + hx + M, b.cy + hy + M]);
-  });
-  (lv.springs || []).forEach(function (q) { out.push([q.cx - q.hw - M, q.cy - q.hh - M, q.cx + q.hw + M, q.cy + q.hh + M]); });
-  (lv.movers || []).forEach(function (q) { out.push([q.cx - q.ax - q.hw - M, q.cy - q.ay - q.hh - M, q.cx + q.ax + q.hw + M, q.cy + q.ay + q.hh + M]); });
-  return out;
-}
-function segHits(a, b, r) {
-  var t0 = 0, t1 = 1, d = [b.x - a.x, b.y - a.y], lo = [r[0], r[1]], hi = [r[2], r[3]], p = [a.x, a.y];
-  for (var i = 0; i < 2; i++) {
-    if (Math.abs(d[i]) < 1e-9) { if (p[i] < lo[i] || p[i] > hi[i]) return false; }
-    else { var u = (lo[i] - p[i]) / d[i], v = (hi[i] - p[i]) / d[i]; if (u > v) { var w = u; u = v; v = w; } t0 = Math.max(t0, u); t1 = Math.min(t1, v); if (t0 > t1) return false; }
+/* ---- a tidy board ---- many drawings that lie about make every step of a search expensive, fall on the ball and are in the way.
+   all: false: only drawings that nothing holds, and only when there are more than three; true: every drawing and pin. What the ball lies on stays in any case.
+   -> { snap: the state without them, events: what takes them away (the eraser and the pin tool), last, was: highest id of a drawing without them and before } or null */
+var LITTER = 3;
+function tidy(lv, snap, all) {
+  if (snap.strokes.length <= (all ? 0 : LITTER)) return null;
+  var sim = new DP.Sim(lv, snap), seen = [sim.ball], out = [], i; tick(sim);
+  for (i = 0; i < seen.length; i++) {                // everything that carries the ball: what it touches, what that touches ... and what it is joined to
+    for (var ce = seen[i].getContactList(); ce; ce = ce.next) if (ce.contact.isTouching() && ce.other.isDynamic() && seen.indexOf(ce.other) < 0) seen.push(ce.other);
+    for (var je = seen[i].getJointList(); je; je = je.next) if (je.other.isDynamic() && seen.indexOf(je.other) < 0) seen.push(je.other);
   }
-  return true;
+  var go = sim.strokes.filter(function (st) { return seen.indexOf(st.body) < 0 && (all || !sim.pinned(st)); }).map(function (st) { return st.id; }), is = function (id) { return go.indexOf(id) >= 0; };
+  if (go.length <= (all ? 0 : LITTER)) return null;
+  snap.pins.forEach(function (p) { if (p.type === 'peg' && !p.lks.length && p.sids.every(is) && (all || p.sids.length)) out.push({ t: 0, type: 'unpin', x: p.x, y: p.y }); });
+  go.forEach(function (id) { out.push({ t: 0, type: 'erase', id: id }); });
+  sim = new DP.Sim(lv, snap); var was = sim.nextId; out.forEach(function (e) { sim.apply(e); });
+  var clean = sim.snapshot(); return { snap: clean, events: out, last: clean.strokes.reduce(function (m, s) { return Math.max(m, s.id); }, 0), was: was - 1 };
 }
-function detourTails(lv, from, tail) {         // the tail as is, plus variants that route around the obstacles its straight chords cross (via one corner of each blocking rectangle)
-  var obs = obstacles(lv), res = [tail], pts = [from].concat(tail), i, j, hits = [];
-  for (i = 0; i + 1 < pts.length; i++) for (j = 0; j < obs.length; j++) if (segHits(pts[i], pts[i + 1], obs[j])) hits.push({ seg: i, r: obs[j] });
-  if (!hits.length) return res;
-  hits = hits.slice(0, 2);
-  var opts = hits.map(function (h) { var r = h.r; return [{ x: r[0], y: r[1] }, { x: r[2], y: r[1] }, { x: r[0], y: r[3] }, { x: r[2], y: r[3] }].map(function (c) { c.x = Math.max(8, Math.min(1190, c.x)); c.y = Math.max(40, Math.min(clearY(lv, c.x), c.y)); return c; }); });
-  var combos = [[]];
-  opts.forEach(function (o) { var nx = []; combos.forEach(function (c) { o.forEach(function (v) { nx.push(c.concat([v])); }); }); combos = nx; });
-  combos.forEach(function (cmb) {
-    var nt = [], k;
-    for (i = 0; i < tail.length; i++) {
-      hits.forEach(function (h, hi) { if (h.seg === i) nt.push(cmb[hi]); });
-      nt.push(tail[i]);
-    }
-    res.push(nt);
-  });
-  return res;
-}
-function* liftPlan(lv, snap, opts, t0, st) {
-  var maxMs = opts.maxMs || 20000, R = DP.BALL_R, sim0 = new DP.Sim(lv, snap), T0 = 0, hadRope = !!snap.rope;
-  var order = lv.stars.map(function (s, i) { return { s: s, i: i }; }).filter(function (q) { return !snap.got[q.i]; });
-  order.sort(function (a, b) { return ((a.s.n || 1) - (b.s.n || 1)) || (a.s.x - b.s.x); });
-  if (!order.length || sim0.strokes.length) return null;
-  if (hadRope) {                                // hanging ball: cut at once and let it land; the lever is built around the (slowly rolling) ball later, while running
-    sim0.cutRope();
-    for (var z = 0; z < 260; z++) {
-      sim0.step(); if (sim0.dead() || sim0.wrong) return null;
-      var vv = sim0.ball.getLinearVelocity(), landed = sim0.by > lv.gy(Math.max(0, Math.min(1200, sim0.bx))) - R - 3;
-      if (landed && Math.abs(vv.x) + Math.abs(vv.y) < 0.8 && z > 30) break;
-    }
-    if (z >= 260) return null;
-    T0 = z + 1; snap = sim0.snapshot();
-  }
-  var bx = sim0.bx, by0 = sim0.by;
-  var tail = order.map(function (q) { var g = lv.gy(Math.max(0, Math.min(1200, q.s.x))); return { x: q.s.x, y: g - q.s.y < 40 ? clearY(lv, q.s.x) : q.s.y + R + 3 }; });
-  var tails = detourTails(lv, { x: bx, y: by0 - 120 }, tail), m = tail.length, nBase = sim0.strokes.length, vi, k, a;
-  function done(events, r, tc) { r.steps += tc + T0; if (hadRope) events.unshift({ t: 0, type: 'cut' }); return { ok: true, cons: null, result: r, rollouts: st.n, ms: now() - t0, events: events }; }
-  for (vi = 0; vi < LIFTS.length; vi++) {
-    var fe = liftEvents(lv, bx, by0, LIFTS[vi]); if (!fe) continue;
-    fe.forEach(function (e) { e.t = T0; if (T0) e.timed = true; });
-    var sim = new DP.Sim(lv, snap), snaps = {}, ys = [], s;
-    fe.forEach(function (e) { applyEv(sim, e); });
-    for (s = 0; s < 200; s++) { sim.step(); ys.push(sim.by); if ((s & 31) === 31 && now() > ctl.deadline) yield; }
-    var pk = 0; for (s = 1; s < ys.length; s++) if (ys[s] < ys[pk]) pk = s;
-    if (DP.hwLog) DP.hwLog.push('variant ' + vi + ' rise ' + Math.round(by0 - ys[pk]) + ' pk ' + pk);
-    if (by0 - ys[pk] < 50) continue;
-    sim = new DP.Sim(lv, snap); fe.forEach(function (e) { applyEv(sim, e); });
-    for (s = 0; s < pk + 14; s++) { sim.step(); if (s >= pk - 12 && s % 3 === 2) snaps[s + 1] = sim.snapshot(); if ((s & 31) === 31 && now() > ctl.deadline) yield; }
-    var cands = [];
-    [-6, 0, 6].forEach(function (d) { var tc = Math.round((pk + 1 + d) / 3) * 3; if (snaps[tc] && ys[tc - 1] < by0 - 40 && cands.indexOf(tc) < 0) cands.push(tc); });
-    var bestC = null;
-    function ceOf(c) { return [{ t: 0, type: 'erase', ns: [nBase, nBase + 1] }].concat(trackEvents(trackPoints(lv, [c.wp].concat(c.tail), c.sg))); }
-    function hintC(list) { hint(opts.pool, list, function (c) { return { S: c.S, events: ceOf(c), maxSteps: 1600 }; }); }
-    function* tryC(c) {
-      var ce = ceOf(c);
-      st.n++;
-      var r = yield* rollout(lv, c.S, ce, 1600, opts.pool); r.score = score(r);
-      if (DP.hwLog) DP.hwLog.push(['tc', c.tc, 'wp', Math.round(c.wp.x), Math.round(c.wp.y), 'sg', c.sg.join('/'), r.why, r.got, Math.round(r.maxX), r.steps].join(' '));
-      if (DP.hwTry) DP.hwTry.push({ S: c.S, ce: ce, mx: r.maxX });
-      if (r.ok) { var ev = fe.concat(ce.map(function (e) { var q = {}; for (var kk in e) q[kk] = e[kk]; q.t = T0 + c.tc; q.timed = true; return q; })); return done(ev, r, c.tc); }
-      if (!bestC || r.score > bestC.score) bestC = { c: c, score: r.score };
-      return null;
-    }
-    function sgFor(tl) { var q = []; for (var z2 = 0; z2 < tl.length; z2++) q.push(SAGS[0]); return q; }
-    if (tails.length > 1) {                    // choose how to get around the obstacles with the first catch candidate
-      var tcM = cands[Math.min(1, cands.length - 1)], SM = snaps[tcM], smm = new DP.Sim(lv, SM), bestT = 0, bestS = -1;
-      var tcs = tails.map(function (tl) { return { S: SM, tc: tcM, tail: tl, wp: { x: smm.bx - 30, y: smm.by + R + 8 }, sg: sgFor(tl) }; });
-      hintC(tcs);
-      for (var ti = 0; ti < tails.length; ti++) {
-        if (now() - t0 > maxMs) return null;
-        bestC = null;
-        var res0 = yield* tryC(tcs[ti]);
-        if (res0) return res0;
-        if (bestC.score > bestS) { bestS = bestC.score; bestT = ti; }
-      }
-      tail = tails[bestT]; bestC = null;
-    }
-    var grid = [];
-    for (k = 0; k < cands.length; k++) {
-      var tc = cands[k], S = snaps[tc], sm = new DP.Sim(lv, S), bpx = sm.bx, bpy = sm.by;
-      for (var xo = 0; xo < 2; xo++) for (var yo = 0; yo < 2; yo++) grid.push({ S: S, tc: tc, tail: tail, wp: { x: bpx - 30 - xo * 30, y: bpy + R + 8 + yo * 30 }, sg: sgFor(tail) });
-    }
-    hintC(grid);
-    for (k = 0; k < grid.length; k++) {
-      if (now() - t0 > maxMs) return null;
-      var res = yield* tryC(grid[k]);
-      if (res) return res;
-    }
-    for (var pass = 0; pass < 3 && bestC; pass++) {
-      var before = bestC.score, hinted = null;
-      var hintRest = function (seg0, si0) {      // the rest of this pass, assuming nothing better turns up (hinted again when something does)
-        var c = bestC.c, list = [];
-        for (var a2 = seg0; a2 < c.sg.length; a2++) for (var b2 = a2 === seg0 ? si0 : 0; b2 < SAGS.length; b2++) if (SAGS[b2] !== c.sg[a2]) { var g2 = c.sg.slice(); g2[a2] = SAGS[b2]; list.push({ S: c.S, tc: c.tc, tail: c.tail, wp: c.wp, sg: g2 }); }
-        hinted = c; hintC(list);
-      };
-      for (var seg = 0; seg < bestC.c.sg.length; seg++) for (var si = 0; si < SAGS.length; si++) {
-        if (SAGS[si] === bestC.c.sg[seg]) continue;
-        if (now() - t0 > maxMs) return null;
-        if (opts.pool && hinted !== bestC.c) hintRest(seg, si);
-        var sg2 = bestC.c.sg.slice(); sg2[seg] = SAGS[si];
-        var res2 = yield* tryC({ S: bestC.c.S, tc: bestC.c.tc, tail: bestC.c.tail, wp: bestC.c.wp, sg: sg2 });
-        if (res2) return res2;
-      }
-      if (bestC.score <= before) break;
-    }
-  }
-  return null;
+/* a plan made for the tidy board as a plan for the real one: checked there, because the two worlds may differ in the last digits. When it comes out differently: tidy up only, the next plan starts from there */
+function* onBoard(lv, snap, clean, r) {
+  var ev = clean.events.concat(r.events.map(function (e) { return e.type === 'erase' && e.id > clean.last ? Object.assign({}, e, { id: e.id + clean.was - clean.last }) : e; }));
+  var f = yield* jobs.rollout(lv, snap, { events: ev, until: 'star', maxSteps: r.result.steps + 30 });
+  return f.ok ? { ok: true, kind: r.kind, events: ev, result: { ok: true, steps: f.steps, got: f.got } } : { ok: true, kind: 'tidy', events: clean.events, result: { ok: true, steps: 1, got: snap.next } };
 }
 
+/* ---- the plan ---- */
+/* opts: pool, maxMs (default 20000), maxSteps (price of the simulated steps, instead of the time), attempt (how often a plan for this star has failed already), simple / ride / carry: false to leave a way out.
+   -> { ok, events, kind, result: { steps, got }, final: does it reach the last star, ms }. The plan is over after result.steps steps; when it is not final, the page asks again there. */
 function* plan(lv, snap, running, opts) {
   opts = opts || {};
-  var t0 = now(), n = 0, maxRollouts = opts.maxRollouts || 160, maxMs = opts.maxMs || 20000, fMs = running ? maxMs : maxMs * 0.4, feats = lv.features;
-  var vars = feats.map(function (f) { return variants(f, lv); });
-  var cons = { picks: feats.map(function () { return 0; }), vars: vars, extras: [], cut: snap.rope ? 0 : null };
-  var rng = DP.mulberry32(DP.hash2(lv.seed, lv.L * 31 + snap.simT + snap.strokes.length));
-  function job(c) { return { S: snap, events: buildEvents(c, running), maxSteps: 1800 }; }
-  function withCut(base, t) { var c = clone(base); c.cut = t; return c; }
-  function withPick(base, q) { var c = clone(base); c.picks[q[0]] = q[1]; return c; }
-  function cutTimes(skip) { var a = []; for (var t = 0; t <= 150; t += 6) if (t !== skip) a.push(t); return a; }
-  function* ev(c) { n++; var r = yield* rollout(lv, snap, buildEvents(c, running), 1800, opts.pool); r.score = score(r); return r; }
-  function done(c, r) { return { ok: true, cons: c, result: r, rollouts: n, ms: now() - t0, events: buildEvents(c, running) }; }
-  var cur, i, r, c2;
-  if (snap.rope) {                           // choose the cut time first
-    var bestT = 0, bestR = null;
-    hint(opts.pool, cutTimes(null), function (t) { return job(withCut(cons, t)); });
-    for (var t = 0; t <= 150 && now() - t0 <= fMs; t += 6) {
-      c2 = clone(cons); c2.cut = t; r = yield* ev(c2);
-      if (r.ok) return done(c2, r);
-      if (!bestR || r.score > bestR.score) { bestR = r; bestT = t; }
+  var t0 = now(), s0 = ctl.steps, maxMs = opts.maxSteps ? Infinity : opts.maxMs || 20000, maxSteps = opts.maxSteps || Infinity, r = null, first = keys(lv, snap), clean = null, look = snap.ropes.some(function (q) { return !q.level; }) ? 0.05 : 0.2;        // look: share of the search for a track; every step is dear with drawn ropes, and the bowl needs the fewest of them
+  ctl.why = []; ctl.limit = Infinity;               // a search that was dropped may have left a limit
+  function share(part, most) { var t1 = now(), s1 = ctl.steps; return function () { return now() - t1 > maxMs * part || ctl.steps - s1 > maxSteps * (most || part); }; }      // of the budget, counted from now: whatever was spent before, every way gets its chance
+  if (opts.simple !== false && !(opts.attempt > 1) && lv.order.length < 3 && !snap.strokes.length) r = yield* simple(lv, snap, opts, share(0.12, 0.5), first);
+  if (!r && first.length) r = yield* openDoors(lv, snap, first);
+  if (!r) {
+    clean = tidy(lv, snap, opts.attempt > 0);
+    var sn = clean ? clean.snap : snap;               // no long wait for a nicer way: lifting takes no time to plan
+    if (opts.ride !== false && DP.ride) r = yield* DP.ride(lv, sn, running, opts, share(look));
+    if (!r && opts.carry !== false && DP.carry) {
+      r = yield* DP.carry(lv, sn, running, opts, share(0.3));
+      if (!r && snap.strokes.length) { clean = tidy(lv, snap, true); if (clean) r = yield* DP.carry(lv, clean.snap, running, opts, share(0.3)); }
     }
-    cons.cut = bestT;
+    if (r && clean) r = yield* onBoard(lv, snap, clean, r);
   }
-  cur = yield* ev(cons);
-  for (var iter = 0; iter < 12; iter++) {
-    if (cur.ok) return done(cons, cur);
-    if (n > maxRollouts || now() - t0 > fMs) break;
-    var idx = -1;
-    for (i = 0; i < feats.length; i++) if (feats[i].x1 > cur.maxX - 20) { idx = i; break; }
-    if (idx < 0) idx = feats.length - 1;
-    var best = null, order = [idx, idx - 1, idx + 1].filter(function (q) { return q >= 0 && q < feats.length; });
-    if (opts.pool) {                          // the variants, then (if none helps) the other cut times
-      var base = cons, next = [];
-      order.forEach(function (q) { for (var v = 0; v < vars[q].length; v++) if (v !== base.picks[q]) next.push([q, v]); });
-      var alt = next.map(function (q) { return function () { return job(withPick(base, q)); }; });
-      if (base.cut != null) cutTimes(base.cut).forEach(function (t) { alt.push(function () { return job(withCut(base, t)); }); });
-      opts.pool.hint(alt);
-    }
-    for (var oi = 0; oi < order.length; oi++) {
-      var fi = order[oi];
-      for (var vi = 0; vi < vars[fi].length; vi++) {
-        if (vi === cons.picks[fi]) continue;
-        c2 = clone(cons); c2.picks[fi] = vi; r = yield* ev(c2);
-        if (r.ok) return done(c2, r);
-        if (r.score > cur.score + 5 && (!best || r.score > best.r.score)) best = { c: c2, r: r };
-        if (n > maxRollouts || now() - t0 > fMs) break;
-      }
-      if (best) break;
-    }
-    if (!best && cons.cut != null) {         // re-time the rope cut for the changed course
-      hint(opts.pool, cutTimes(cons.cut), function (t) { return job(withCut(cons, t)); });
-      for (var t2 = 0; t2 <= 150 && now() - t0 <= fMs; t2 += 6) { if (t2 === cons.cut) continue; c2 = clone(cons); c2.cut = t2; r = yield* ev(c2); if (r.ok) return done(c2, r); if (r.score > cur.score + 5 && (!best || r.score > best.r.score)) best = { c: c2, r: r }; }
-    }
-    if (!best) {                              // random shooting near where the ball gave up
-      var shots = [];                          // all 40 drawn first (same random numbers in the same order; the generator is not used again after a cut-short loop)
-      for (var k = 0; k < 40; k++) {
-        var cx = cur.maxX - 140 + rng() * 360, gy = lv.gy(Math.max(0, Math.min(1200, cx))), raw;
-        if (rng() < 0.6) { var len = 70 + rng() * 170, ang = (rng() - 0.5) * 2, cy = gy - 10 - rng() * 110; raw = line(cx - Math.cos(ang) * len / 2, cy - Math.sin(ang) * len / 2, cx + Math.cos(ang) * len / 2, cy + Math.sin(ang) * len / 2); }
-        else raw = box(cx, gy - 6 - rng() * 120, 30 + rng() * 60);
-        c2 = clone(cons); c2.extras.push(raw); shots.push(c2);
-      }
-      hint(opts.pool, shots, job);
-      for (k = 0; k < shots.length && n <= maxRollouts && now() - t0 <= fMs; k++) {
-        c2 = shots[k]; r = yield* ev(c2);
-        if (r.ok) return done(c2, r);
-        if (r.score > cur.score + 5 && (!best || r.score > best.r.score)) best = { c: c2, r: r };
-      }
-    }
-    if (!best) break;
-    cons = best.c; cur = best.r;
-  }
-  if (!running && opts.lift !== false) {
-    var lres = yield* liftPlan(lv, snap, opts, t0, { n: n });
-    if (lres) return lres;
-  }
-  if (!running && opts.highway === true) {
-    var hres = yield* highway(lv, snap, opts, t0, { n: n, maxRollouts: n + 320 });
-    if (hres) return hres;
-  }
-  return { ok: false, cons: cons, result: cur, rollouts: n, ms: now() - t0 };
+  r = r || { ok: false, events: [] }; r.ms = now() - t0; r.steps = ctl.steps - s0; r.final = r.ok && r.result.got >= lv.stars.length;
+  return r;
 }
+function planSync(lv, snap, running, opts) { if (opts && opts.pool) throw new Error('planSync cannot wait for workers'); return sync(plan(lv, snap, running, opts)); }
 
-function planSync(lv, snap, running, opts) {
-  ctl.deadline = Infinity;
-  if (opts && opts.pool) throw new Error('planSync cannot wait for workers');
-  var g = plan(lv, snap, running, opts), r;
-  do { r = g.next(); } while (!r.done);
-  return r.value;
+/* A job that throws (a drawing with impossible coordinates can upset the physics engine) counts as a try that failed: neither the search nor the page's workers may stop because of it.
+   The same for a try that gets too dear (a ball wedged between a line and the ground can make every step cost 200 times as much): most cost 200 to 2000. Always at the same step, so a worker gives the same answer as the page */
+var DEAR = { ride: 10000, drift: 4000 };
+function guarded(job, name) {
+  return function* (lv, snap, a) {
+    var links = 0; snap.ropes.forEach(function (r) { if (!r.level) r.links.forEach(function (b) { if (b) links++; }); });
+    ctl.limit = DEAR[name] ? ctl.steps + DEAR[name] + links * 1400 : Infinity;
+    try { return yield* job(lv, snap, a); } catch (e) {
+      var dear = ctl.steps > ctl.limit; if (!dear) ctl.errors.push(String(e && e.stack || e));
+      return { ok: false, why: dear ? 'dear' : 'error', steps: 0, simSteps: DEAR[name] || 0, got: snap.next, bx: snap.ball.x, by: snap.ball.y, vx: 0, vy: 0, stars: [], presses: [], draw: [], path: [{ t: 0, x: snap.ball.x, y: snap.ball.y, vx: snap.ball.vx / DP.S, vy: snap.ball.vy / DP.S }] };
+    } finally { ctl.limit = Infinity; }
+  };
 }
-DP.dbg = { obstacles: obstacles, trackEvents: trackEvents, liftEvents: liftEvents, trackPoints: trackPoints, applyEv: applyEv, LIFTS: LIFTS, clearY: clearY };
-DP.variants = variants; DP.rolloutSync = rolloutSync; DP.plan = plan; DP.planSync = planSync; DP.planCtl = ctl; DP.buildEvents = buildEvents; DP.planDur = dur; DP.line = line; DP.box = box;
+Object.assign(jobs, DP.jobs); Object.keys(jobs).forEach(function (k) { jobs[k] = guarded(jobs[k], k); });
+DP.jobs = jobs; DP.planKit = { ctl: ctl, now: now, tick: tick, run: run, hint: hint, line: line, poly: poly, box: box };
+DP.plan = plan; DP.planSync = planSync; DP.planCtl = ctl; DP.planDur = dur; DP.runSync = sync; DP.line = line; DP.box = box; DP.ideas = ideas;
 })();
