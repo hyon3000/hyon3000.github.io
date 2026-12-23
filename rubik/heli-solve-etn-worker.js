@@ -1,6 +1,6 @@
 // Web Worker of the edge-turning cube solver: little chop family (cube ET), clover and curvy copter, fisher and windmill cube (and the clover of size 8, the curvy of size 9).  Three ways, none uses the scramble history:
-//  * size-generic (heli-solve-tc-core.js): the half turns of the planes are permutations of the sticker slots; 3-cycles from commutators of small-support elements, per orbit, no table - cube ET n >= 5 of any size;
-//  * facelet model + offline table (heli-solve-star-core.js, heli-solve-etn-data*.js, made by a C++ Minkwitz-style chain builder) - clover / curvy of the sizes that have legal moves, cube n = 4;
+//  * size-generic (heli-solve-tc-core.js): the half turns of the planes are permutations of the sticker slots; 3-cycles from commutators of small-support elements, per orbit, no table - cube ET n >= 4 of any size;
+//  * facelet model + offline table (heli-solve-star-core.js, heli-solve-etn-data*.js, made by a C++ Minkwitz-style chain builder) - clover n = 2 .. 4, curvy n = 3, cube n = 2;
 //  * pose model (heli-solve-edge.js, heli-solve-fisher-data.js / heli-solve-pose-*.js) - fisher, windmill, clover 8, curvy 9.
 // The model is built with the bond rule switched off (every turn is an allowed lattice turn); jumbled states (70.53 degree turns) are undone first on the real engine.
 self.window = self;
@@ -10,7 +10,7 @@ importScripts('engine.js', 'puzzles.js', 'heli-core.js', 'heli-solve-star-core.j
   'use strict';
   const H = self.HELI, X = self.HSTAR;
   const q3 = (x) => { const v = Math.round(x * 1913.7); return v === 0 ? 0 : v; };
-  const keyOfPoly = (poly) => { const a = poly.map((p) => q3(p[0]) + ',' + q3(p[1]) + ',' + q3(p[2])); a.sort(); return a.join('|'); };
+  const keyOfPoly = X.keyOfPoly;          // (the models of heli-solve-star-core.js are looked up with it)
   const invPerm = (p) => { const r = new Int16Array(p.length); for (let i = 0; i < p.length; i++) r[p[i]] = i; return r; };
   function hashPos(pos) {
     let a = 0x811c9dc5 | 0, b = 0x9747b28c | 0;
@@ -33,8 +33,9 @@ importScripts('engine.js', 'puzzles.js', 'heli-core.js', 'heli-solve-star-core.j
       return (MODELS[mk] = model);
     } finally { cf.bond = b0; }
   }
+  let TRIED = false;          // phase-worker.js or anneal-worker.js has already looked for a way back from this jumbled state in vain: shorter searches are enough
   self.onmessage = function (e) {
-    const m = e.data; if (m.cmd !== 'solve') return;
+    const m = e.data; if (m.cmd !== 'solve') return; TRIED = !!m.tried;
     try { self.postMessage({ id: m.id, result: solve(m.shape, m.n, m.state) }); } catch (err) { self.postMessage({ id: m.id, error: String(err && err.message || err) }); }
   };
   // fisher / windmill: the point model of heli-solve-edge.js (a piece in one of the 24 poses of the tilted cube frame) with the tables of heli-solve-fisher-data.js
@@ -156,7 +157,7 @@ importScripts('engine.js', 'puzzles.js', 'heli-core.js', 'heli-solve-star-core.j
     const S = X.loadState(shape, n, st);
     if (H.isSolved(S)) return { plan: [], sigs: [], ms: 0 };
     let word = null, pos = null; const cf0 = H.config(n, shape), bond0 = cf0.bond; let pre; cf0.bond = false;
-    try { pre = unjumbleTC(S, model, 120000, () => { pos = posOfTC(S, model); if (!pos) return false; word = tool.solve(pos); return !!word; }); } finally { cf0.bond = bond0; }
+    try { pre = unjumbleTC(S, model, TRIED ? 20000 : 120000, () => { pos = posOfTC(S, model); if (!pos) return false; word = tool.solve(pos); return !!word; }); } finally { cf0.bond = bond0; }
     if (pre === null) return { error: 'cannot undo the jumbling' };
     if (!word) return { error: 'generic solver: ' + (tool.lastError || 'no word') };
     const R = X.loadState(shape, n, st), pre2 = X.mergeMoves(pre), plan = [], sigs = [];
@@ -191,7 +192,7 @@ importScripts('engine.js', 'puzzles.js', 'heli-core.js', 'heli-solve-star-core.j
     let word = null, pos = null;
     // (the search for the way back to the lattice runs without the bond rule too: with it every turn costs 0.1 s and more at the bigger sizes; the turns of the plan carry trust, the page skips the rule for them)
     const cf0 = H.config(n, shape), bond0 = cf0.bond; let pre; cf0.bond = false;
-    try { pre = X.unjumble(S, model, { ms: 30000 }, () => { pos = posOf(S, model); if (!pos) return false; word = T.sift(invPerm(pos)); return !!word; }); } finally { cf0.bond = bond0; }
+    try { pre = X.unjumble(S, model, { ms: TRIED ? 5000 : 30000 }, () => { pos = posOf(S, model); if (!pos) return false; word = T.sift(invPerm(pos)); return !!word; }); } finally { cf0.bond = bond0; }
     if (pre === null) return { error: 'cannot undo the jumbling' };
     if (!word) return { error: 'state not in the table' };
     // cancel turns that undo each other (a half turn followed by the same half turn)

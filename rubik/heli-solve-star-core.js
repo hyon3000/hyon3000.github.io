@@ -9,7 +9,12 @@
   const H = root.HELI, TAU = 2 * Math.PI, PI = Math.PI;
   const normA = (a) => { a = ((a % TAU) + TAU) % TAU; return a > PI + 1e-9 ? a - TAU : a; };          // (-pi, pi]
   const q3 = (x) => { const v = Math.round(x * 1913.7); return v === 0 ? 0 : v; };          // (a grid that does not put the usual dyadic coordinates such as 0.46875 on a rounding boundary)
-  function keyOfPoly(poly) { const a = poly.map((p) => q3(p[0]) + ',' + q3(p[1]) + ',' + q3(p[2])); a.sort(); return a.join('|'); }
+  // the corners of a polygon on that grid as one number, whatever corner comes first: sum of the mixed bits of all corners (two sums of 32 and 21 bits).  The coordinates go in one after the other: mixed side by side, (1, 1, 1) and (-1, -1, 1) got the same number
+  function keyOfPoly(poly) {
+    let a = 0, b = 0;
+    for (const p of poly) { let h = 0; for (let k = 0; k < 3; k++) { h = Math.imul(h + q3(p[k]), 0x9E3779B1); h = Math.imul(h ^ (h >>> 15), 0x2C1B3C6D); h ^= h >>> 13; } a = (a + h) | 0; b = (b + Math.imul(h ^ (h >>> 9), 0x5BD1E995)) | 0; }
+    return (a >>> 0) * 2097152 + (b >>> 11);
+  }
 
   // ------------------------------------------------------------------ model
   const MODELS = {};
@@ -21,9 +26,9 @@
     cfg.planes.forEach((pl, p) => {
       pl.stops.forEach((t) => {
         if (Math.abs(normA(t)) < 1e-7) return;
-        const a = normA(t); if (!H.apply(S, { p: p, a: a, trust: true })) return;          // (trust: no bond check - from the solved state every turn the planes allow is bonded; the check costs seconds on big octahedra)
+        const a = normA(t), at0 = S.pieces.map((pc) => pc.W); if (!H.apply(S, { p: p, a: a, trust: true })) return;          // (trust: no bond check - from the solved state every turn the planes allow is bonded; the check costs seconds on big octahedra)
         const perm = new Int16Array(d); let ok = true;
-        for (let s = 0; s < d && ok; s++) { const f = fl[s], q = slotOf.get(keyOfPoly(S.pieces[f.i].W[f.k])); if (q === undefined) ok = false; else perm[s] = q; }
+        for (let s = 0; s < d && ok; s++) { const f = fl[s], q = S.pieces[f.i].W === at0[f.i] ? s : slotOf.get(keyOfPoly(S.pieces[f.i].W[f.k])); if (q === undefined) ok = false; else perm[s] = q; }
         H.apply(S, { p: p, a: -a, trust: true }); S.hist.length = 0; S.ang[p] = 0;
         if (!ok) return;
         const id = perm.join(','); if (seen.has(id)) return; seen.set(id, moves.length);
@@ -41,6 +46,11 @@
     const cenKeys = new Set(); S.pieces.forEach((pc) => cenKeys.add(cenKey(pc.W)));
     const latStops = cfg.planes.map(() => [0]); moves.forEach((m) => latStops[m.p].push(m.a));
     return (MODELS[mk] = { cenKeys: cenKeys, shape: shape, n: n, fl: fl, slotOf: slotOf, allKeys: allKeys, moves: moves, d: d, latStops: latStops, ident: ident, nplanes: cfg.planes.length });
+  }
+  // the turn model for the phase solver (phase-core.js): colour, piece, centre and normal of every facelet besides the permutations
+  function permModel(m) {
+    const S = H.create(m.n, m.shape), geo = (W) => { const c = [0, 0, 0], n = [0, 0, 0]; W.forEach((v, i) => { const q = W[(i + 1) % W.length]; for (let k = 0; k < 3; k++) { c[k] += v[k] / W.length; n[k] += v[(k + 1) % 3] * q[(k + 2) % 3] - v[(k + 2) % 3] * q[(k + 1) % 3]; } }); const l = Math.sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) * (n[0] * c[0] + n[1] * c[1] + n[2] * c[2] < 0 ? -1 : 1); return c.concat(n.map((x) => x / l)); };          // (outwards: some faces of the tetrahedron and the octahedron are listed the other way round)
+    return { d: m.d, col: m.fl.map((f) => S.pieces[f.i].home[f.k].tag), piece: m.fl.map((f) => f.i), xyz: m.fl.map((f) => geo(S.pieces[f.i].W[f.k])), moves: m.moves.map((q) => ({ l: q.p, a: q.a, perm: q.perm })) };
   }
   function cenKey(W) { let x = 0, y = 0, z = 0, c = 0; for (const f of W) for (const v of f) { x += v[0]; y += v[1]; z += v[2]; c++; } return q3(x / c) + ',' + q3(y / c) + ',' + q3(z / c); }
   function invPerm(p) { const r = new Int16Array(p.length); for (let i = 0; i < p.length; i++) r[p[i]] = i; return r; }
@@ -294,7 +304,7 @@
   }
   function loadState(shape, n, st) {
     const S = H.create(n, shape);
-    S.pieces.forEach((pc, i) => { pc.R = st.R[i].slice(); pc.T = st.T[i].slice(); H._refresh(S, i); });
+    S.pieces.forEach((pc, i) => { const R = (pc.R = st.R[i].slice()), h = pc.lg; pc.T = st.T[i].slice(); if (h) pc.lg = [0, 3, 6].map((r) => Math.round(R[r] * h[0] + R[r + 1] * h[1] + R[r + 2] * h[2])); H._refresh(S, i); });          // (lg: the cell of a piece of the mirror cube, it turns with the piece)
     S.ang = st.ang.slice(); S.hist = []; return S;
   }
   function onLatticeFast(S, model) { for (const pc of S.pieces) if (!model.cenKeys.has(cenKey(pc.W))) return false; return true; }
@@ -309,7 +319,7 @@
     if (onLattice(S, model) && accept([])) return [];
     const np = model.nplanes, path = [], t0 = Date.now(), maxMs = budget.ms || 8000, maxD = budget.depth || 7;
     let over = false, seen = new Map();
-    const timeUp = () => { if (Date.now() - t0 > maxMs) over = true; return over; };
+    const timeUp = () => { const t = Date.now(); if (t - t0 > maxMs || (budget.until && t > budget.until)) over = true; return over; }, cap = () => budget.most || 99;          // budget.until / most: set by accept() when it has something and only looks for shorter routes
     const latOK = (p) => model.latStops[p].some((t) => Math.abs(normA(S.ang[p] - t)) < 1e-6);
     function dfs(depth, limit, prev, restrict, latOnly) {
       if (depth > 0 && onLatticeFast(S, model)) { STAT.lat++; if (onLattice(S, model) && accept(path.slice())) return true; }
@@ -336,9 +346,9 @@
     }
     let nfail = 0; for (let p = 0; p < np; p++) if (!latOK(p)) nfail++;
     // 1: every jumbled plane goes straight back to a lattice stop (the usual case: each plane was jumbled once), 2: any stop, jumbled planes only, 3: any plane
-    for (let d = Math.max(1, nfail); d <= nfail + 1 && !over; d++) { seen = new Map(); if (dfs(0, d, null, true, true)) return path.slice(); }
-    for (let d = 1; d <= nfail + 2 && !over; d++) { seen = new Map(); if (dfs(0, d, null, true, false)) return path.slice(); }
-    for (let d = 1; d <= maxD && !over; d++) { seen = new Map(); if (dfs(0, d, null, false, false)) return path.slice(); }
+    for (let d = Math.max(1, nfail); d <= Math.min(nfail + 1, cap()) && !over; d++) { seen = new Map(); if (dfs(0, d, null, true, true)) return path.slice(); }
+    for (let d = 1; d <= Math.min(nfail + 2, cap()) && !over; d++) { seen = new Map(); if (dfs(0, d, null, true, false)) return path.slice(); }
+    for (let d = 1; d <= Math.min(maxD, cap()) && !over; d++) { seen = new Map(); if (dfs(0, d, null, false, false)) return path.slice(); }
     return null;
   }
 
@@ -364,21 +374,67 @@
     const model = buildModel(shape, n); if (!model.moves.length) return { error: 'no moves' };
     const S = loadState(shape, n, st);
     if (H.isSolved(S)) return { plan: [], sigs: [], ms: 0 };
-    const T = getTable(model, rnd, opts.table); let word = null, pos = null;
-    const pre = unjumble(S, model, opts.budget || {}, () => { pos = posOf(S, model); if (!pos) return false; word = T.sift(invPerm(pos)); return !!word; });
-    if (pre === null) return { error: 'cannot undo the jumbling' };
+    // opts.word: another solver of the lattice state (phase-worker.js): ok(model, pos) = can it be solved, solve(model, [{ pre: turns that lead to the lattice, pos }]) -> { i, word }.  It gets every way back to the lattice
+    // that is found within opts.extra ms after the first one (at most one turn longer) and takes the one with the shortest plan
+    const W = opts.word, T = W ? null : getTable(model, rnd, opts.table), list = [], at = new Map(), bud = Object.assign({}, opts.budget); let word = null, pos = null;
+    const two = opts.meet && root.HKERN && root.HKERN.meet ? root.HKERN.meet(S, opts.meet) : null;          // (cuboids of few cells: the shortest plan of all, through jumbled states too)
+    // the ways back come from the pose tables of heli-solve-ways.js when they can be used; the engine tests the chosen one (it knows the contacts of the pieces), a refused way is left out and the next best one taken (strict, for fully functional cuboids: many are refused, so the search tests them all itself).
+    // opts.again = a second search for something shorter: no answer is no reason to look for ways with the engine
+    let l0 = !two && W && root.HWAYS ? root.HWAYS.find(S, model, { ms: opts.extra === undefined ? 300 : opts.extra, longer: opts.longer === undefined ? 1 : opts.longer, most: opts.ways || 200, ok: W.ok, cost: W.cost, legal: (w) => root.HWAYS.check(shape, n, st, w), strict: S.cfg.bond === 'ff', orbits: W.orbits }) : null, pre = two ? [] : null; if (l0 && !l0.length) return { error: 'cannot undo the jumbling' }; bud.ms = Math.min(bud.ms || 8000, l0 ? 1500 : 8000);          // (the pose tables have looked far and wide: the engine would only do it again, slowly)
+    while (l0 && l0.length && !word) { const r = W.solve(model, l0); if (!r) { if (opts.again) return { error: 'nothing shorter' }; if (opts.giveUp) return { error: 'no answer in time' }; break; }          // (giveUp: the solver has a time limit of its own, a second search would only double it)
+      if (root.HWAYS.check(shape, n, st, l0[r.i].pre)) { word = r.word; pre = l0[r.i].pre; } else l0 = l0.filter((_, i) => i !== r.i); }
+    if (!two && !word) pre = unjumble(S, model, bud, (path) => {
+      pos = posOf(S, model); if (!pos) return false; if (!W) { word = T.sift(invPerm(pos)); return !!word; }
+      if (!W.ok(model, pos)) return false; const k = pos.join(); if (!(at.get(k) <= path.length)) { at.set(k, path.length); list.push({ pre: path, pos: pos }); }
+      if (!bud.until) { bud.until = Date.now() + (opts.extra === undefined ? 300 : opts.extra); bud.most = path.length + (opts.longer || 1); } return !path.length || list.length >= 200;
+    });
+    if (two) word = []; else if (word) { /* the way is found */ } else if (W && list.length) { const r = W.solve(model, list); if (r) { word = r.word; pre = list[r.i].pre; } } else if (pre === null) return { error: 'cannot undo the jumbling' };
     if (!word) return { error: 'state not in the table' };
-    const plan0 = mergeMoves(pre.concat(word.map((k) => ({ p: model.moves[k].p, a: model.moves[k].a }))));
-    // (the page finds its place in the plan by the pose signature, first occurrence: a plan that meets a state twice would run in a circle for ever, so the loop is cut out)
-    const R = loadState(shape, n, st), sigs = [], plan = [], seenAt = new Map();
-    for (const m of plan0) {
-      const sg = poseSig(R);
-      if (seenAt.has(sg)) { const k = seenAt.get(sg); for (let q = k; q < plan.length; q++) seenAt.delete(sigs[q]); plan.length = k; sigs.length = k; }
-      seenAt.set(sg, plan.length); plan.push(m); sigs.push(sg);
-      if (!H.apply(R, m)) return { error: 'engine refused ' + JSON.stringify(m) };
-    }
-    if (!H.isSolved(R)) return { error: 'replay not solved' };
-    return { plan: plan, sigs: sigs, ms: Date.now() - t0, tableMs: T.buildMs, base: T.base.length, pre: pre.length, entries: T.total().cnt };
+    const r = replay(shape, n, st, two || mergeMoves(pre.concat(word.map((k) => ({ p: model.moves[k].p, a: model.moves[k].a }))))); if (r.error) return r;
+    return Object.assign(r, { ms: Date.now() - t0, pre: pre.length, two: !!two }, T ? { tableMs: T.buildMs, base: T.base.length, entries: T.total().cnt } : null);
   }
-  root.HSTAR = { onLatticeFast: onLatticeFast, STAT: STAT, tables: CHAINS, importTable: importTable, fingerprint: fingerprint, emptyTable: emptyTable, getTable: getTable, Table: Table, buildModel: buildModel, solve: solve, poseSig: poseSig, posOf: posOf, keyOfPoly: keyOfPoly, loadState: loadState, unjumble: unjumble, onLattice: onLattice, Chain: Chain, mergeMoves: mergeMoves, normA: normA };
+  // On the lattice every turn of the model is legal (the same slots, the same contacts as in the solved puzzle) and it is known which slots it takes where: a plan can be played by turning the poses alone, with the engine's own
+  // arithmetic number by number, hence the same signatures, in a small part of the time (a big puzzle has 1300 pieces and plans of 1000 turns).  Tables, made once: the home slots that a plane takes along, where a turn takes them
+  function slides(model) {
+    if (model.slides !== undefined) return model.slides; model.slides = null; const S = H.create(model.n, model.shape), cfg = S.cfg; if (cfg.surf || cfg.mirror || cfg.shared || cfg.bond === 'ff' || cfg.planes.some((pl) => pl.free || pl.logical || pl.sph || pl.bx)) return null;
+    const mid = S.pieces.map((pc) => { const c = [0, 0, 0]; let n = 0; pc.W.forEach((f) => f.forEach((v) => { c[0] += v[0]; c[1] += v[1]; c[2] += v[2]; n++; })); return c.map((x) => x / n); }), by = new Map(), at = new Map(); S.pieces.forEach((pc, i) => at.set(cenKey(pc.W), i)); if (at.size !== S.pieces.length) return null;
+    const mem = cfg.planes.map((pl, p) => H.members(S, p)); for (const m of model.moves) {
+      const ls = mem[m.p]; if (!ls) return null; const pl = cfg.planes[m.p], Q = H.rotMat(pl.axis, m.a), C = pl.center || [0, 0, 0], RC = H.app(Q, C), to = new Int32Array(ls.length), hit = new Set();
+      for (let i = 0; i < ls.length; i++) { const x = H.app(Q, mid[ls[i]]), y = [x[0] + C[0] - RC[0], x[1] + C[1] - RC[1], x[2] + C[2] - RC[2]]; let b = -1, bd = 1e-6; for (let j = 0; j < ls.length; j++) { const z = mid[ls[j]], e = (z[0] - y[0]) * (z[0] - y[0]) + (z[1] - y[1]) * (z[1] - y[1]) + (z[2] - y[2]) * (z[2] - y[2]); if (e < bd) { bd = e; b = ls[j]; } } if (b < 0 || hit.has(b)) return null; hit.add(b); to[i] = b; }
+      by.set(m.p + ':' + Math.round(m.a * 1e5), { from: ls, to: to }); }
+    return (model.slides = { at: at, by: by });
+  }
+  // the engine state R (on the lattice) ready to be played on: { turn(m) -> false when m is no turn of the model, sig(): as poseSig, back(): the engine state again }, or null
+  function glider(model, R) {
+    const g = slides(model); if (!g) return null; const ps = R.pieces, n = ps.length, sits = new Int32Array(n).fill(-1), mu = new Int32Array(n), ad = new Int32Array(n), ln = new Int32Array(n); let len = 0; const tmp = [];
+    for (let i = 0; i < n; i++) { const s = g.at.get(cenKey(ps[i].W)); if (s === undefined || sits[s] >= 0) return null; sits[s] = i; }
+    const text = (i) => { let m = 1, h = 0, l = 1; const T = ps[i].T, P = ps[i].R; for (let k = 0; k < 12; k++) { const v = Math.round((k < 9 ? P[k] : T[k - 9]) * 97.3); if (v >= -LIM && v <= LIM) { m = Math.imul(m, MULT[v + LIM]); h = (Math.imul(h, MULT[v + LIM]) + ADD[v + LIM]) | 0; l += LEN[v + LIM]; } else { const t = v + ','; for (let j = 0; j < t.length; j++) { m = Math.imul(m, 31); h = (Math.imul(h, 31) + t.charCodeAt(j)) | 0; } l += t.length; } } len += l - ln[i]; mu[i] = Math.imul(m, 31); ad[i] = (Math.imul(h, 31) + 59) | 0; ln[i] = l; };
+    for (let i = 0; i < n; i++) text(i);
+    return {
+      turn: (m) => { const t = g.by.get(m.p + ':' + Math.round(m.a * 1e5)) || (Math.abs(Math.abs(m.a) - Math.PI) < 1e-6 ? g.by.get(m.p + ':' + Math.round(-m.a * 1e5)) : null); if (!t) return false; const pl = R.cfg.planes[m.p], Q = H.rotMat(pl.axis, m.a), C = pl.center || [0, 0, 0], RC = H.app(Q, C), k = t.from.length;
+        for (let i = 0; i < k; i++) { const o = tmp[i] = sits[t.from[i]], pc = ps[o], x = H.app(Q, pc.T), B = pc.R, P = new Array(9); for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) P[a * 3 + b] = Q[a * 3] * B[b] + Q[a * 3 + 1] * B[3 + b] + Q[a * 3 + 2] * B[6 + b]; pc.R = P; pc.T = [x[0] + C[0] - RC[0], x[1] + C[1] - RC[1], x[2] + C[2] - RC[2]]; text(o); }
+        for (let i = 0; i < k; i++) sits[t.to[i]] = tmp[i]; R.ang[m.p] = H.normAng(R.ang[m.p] + m.a); return true; },
+      sig: () => { let h = 0; for (let i = 0; i < n; i++) h = (Math.imul(h, mu[i]) + ad[i]) | 0; return h + ':' + len; },
+      back: () => { for (let i = 0; i < n; i++) H._refresh(R, i); }
+    };
+  }
+  // the turns plan0 ({ p, a }) played on the state with the engine's own rules -> { plan, sigs: the pose signature before every turn } or { error }
+  function replay(shape, n, st, plan0) {
+    // (the page finds its place in the plan by the pose signature, first occurrence: a plan that meets a state twice would run in a circle for ever, so the loop is cut out)
+    const R = loadState(shape, n, st), sigs = [], plan = [], seenAt = new Map(), M = MODELS[shape + ':' + n]; let g = null, looks = 0;
+    for (const m of plan0) {
+      if (!g && M && plan0.length > 60 && looks < 12) { looks++; if (onLatticeFast(R, M) && onLattice(R, M)) { g = glider(M, R); looks = 99; } }
+      const sg = g ? g.sig() : poseSig(R);
+      if (seenAt.has(sg)) { const k = seenAt.get(sg); for (let q = k; q < plan.length; q++) seenAt.delete(sigs[q]); plan.length = k; sigs.length = k; }
+      seenAt.set(sg, plan.length); sigs.push(sg);
+      if (g) { if (g.turn(m)) { plan.push(m); continue; } g.back(); g = null; }
+      if (H.apply(R, m)) { plan.push(m); continue; }
+      let half = null; if (Math.abs(Math.abs(m.a) - Math.PI) < 1e-6) for (const a of [Math.PI / 2, -Math.PI / 2]) if (!half && H.apply(R, { p: m.p, a: a })) half = { p: m.p, a: a };          // (cuboids: the engine lets a half turn pass only as two quarter turns)
+      if (!half) return { error: 'engine refused ' + JSON.stringify(m) };
+      plan.push(half, half); sigs.push(poseSig(R)); if (!H.apply(R, half)) return { error: 'engine refused the second half of ' + JSON.stringify(m) };
+    }
+    if (g) g.back(); if (!H.isSolved(R)) return { error: 'replay not solved' };
+    return { plan: plan, sigs: sigs };
+  }
+  root.HSTAR = { permModel: permModel, onLatticeFast: onLatticeFast, STAT: STAT, tables: CHAINS, importTable: importTable, fingerprint: fingerprint, emptyTable: emptyTable, getTable: getTable, Table: Table, buildModel: buildModel, solve: solve, replay: replay, poseSig: poseSig, posOf: posOf, keyOfPoly: keyOfPoly, loadState: loadState, unjumble: unjumble, onLattice: onLattice, Chain: Chain, mergeMoves: mergeMoves, normA: normA };
 })(typeof window !== 'undefined' ? window : typeof self !== 'undefined' ? self : globalThis);

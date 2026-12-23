@@ -92,6 +92,8 @@
   function desc(mv) { return mv.t === 's' ? TX.slice : (mv.l === 0 ? TX.top : TX.bottom) + ' ' + (mv.s > 0 ? '◀' : '▶') + Math.abs(mv.s); }
   // Extra solvers that know nothing of the scramble: window.SQSOLVERS = [{ match(n) -> bool, next(S, G) -> {t,l,s} | {t:'s',h} | 'wait' | null (solved) | undefined (not handled), plan(S) -> [moves] | null }]
   function extSolver() { return (window.SQSOLVERS || []).find((s) => { try { return s.match(NV); } catch (e) { return false; } }); }
+  // the solver looks at the scrambled puzzle while the player does, so that F3 and F4 begin at once: only before the first turn, and only a solver that works in a Web Worker (`ahead` in its entry)
+  function askAhead(dt) { if (G.askT === null || G.moves || G.cheated || (G.askT -= dt) > 0) return; const X = extSolver(); G.askT = 0.2; if (SQ.isSolved(G.S)) return; G.ahead = true; const r = X && X.ahead && X.next(G.S, G); G.ahead = false; if (r !== 'wait') G.askT = null; }
   function nextSolveMove() { if (G.S.q) return { t: 'q', h: G.S.qh, dir: -G.S.qd }; const X = extSolver(); if (X) { const r = X.next(G.S, G); if (r !== undefined) return r; } const h = G.S.hist; return h.length ? SQ.inverse(h[h.length - 1]) : null; }
   function setAuto(on) { G.auto = !!on; G.autoTotal = 0; if (!on) NT.plan(''); try { window.parent.postMessage({ rb: 'autoState', on: G.auto }, '*'); } catch (e) {} }
   function checkSolved() {
@@ -114,12 +116,13 @@
         if (G.hint) { G.hint.t += dt; if (G.hint.t >= 0.7) { const h = G.hint; G.hint = null; G.cheated = true; if (G.S.hist.length) startMove(h.mv, 'hint', 0.3); } }
         else if (!G.auto && G.hintWait) askHint();
         else if (G.auto) { const nm = nextSolveMove(); if (!nm) setAuto(false); else if (nm !== 'wait') { G.cheated = true; if (G.planWant) { G.planWant = false; showPlan(); } if (nm.t === 'r') G.sel = nm.l; if (!G.autoTotal && !G.S.q) { let pl = null; try { const X = extSolver(); pl = X && X.plan ? X.plan(G.S) : null; } catch (e) {} G.autoTotal = pl ? pl.length : G.S.hist.length + 1; } const pc = window.RBNotation.pace(G.autoTotal, dt, nm.t === 's' ? 0.35 : 0.22); startMove(nm, 'auto', pc.dur); for (let b = 0; b < pc.burst; b++) { const n2 = nextSolveMove(); if (!n2) break; if (n2.t === 'r') G.sel = n2.l; startMove(n2, 'auto', 0.001); } } }
+        else askAhead(dt);
       }
     }
   }
   function newGame(opt) {
     opt = opt || {};
-    G.S = SQ.create(PN); G.sel = 0; G.moves = 0; G.time = 0; G.started = false; G.anim = null; G.queue = []; G.hint = null; G.hintWait = false; G.cheated = false; G.newRec = false; G.done = []; G.redo = []; setAuto(false); nsReset();
+    G.S = SQ.create(PN); G.sel = 0; G.moves = 0; G.time = 0; G.started = false; G.anim = null; G.queue = []; G.hint = null; G.hintWait = false; G.cheated = false; G.newRec = false; G.askT = 0.3; G.done = []; G.redo = []; setAuto(false); nsReset();
     const cnt = Math.min(200, 16 + Math.round(1.3 * SEC));
     if (!G.autoScr) { G.mode = 'play'; return; }          // no automatic scramble: the player scrambles it; a solved state does not count before the first move
     if (G.animScr && !opt.instant) {
@@ -460,4 +463,5 @@
   let last = 0;
   function frame(now) { requestAnimationFrame(frame); if (!last) last = now; const dt = Math.min(0.1, (now - last) / 1000); last = now; update(dt); draw(); }
   layout(); newGame(); requestAnimationFrame(frame);
+  setTimeout(function () { const X = extSolver(); if (X && X.warm) X.warm(NV); }, 200);          // the solver makes its tables while the scramble still runs
 })();

@@ -31,6 +31,9 @@
     const sg = X.poseSig(S), c = (ST.visits[sg] = (ST.visits[sg] || 0) + 1);
     return c > 4;
   }
+  // Everything that is counted belongs to one solve: a new game (another state object), a solved puzzle and another puzzle begin at zero.  (All solutions of a puzzle run into the same few last states: counted over
+  // many solves of a page they came back more than four times, good plans were called stalled, and after three of those the solver had given up until the page was closed.)
+  function fresh(S) { ST.game = S; ST.visits = {}; ST.stalls = 0; ST.armed = false; ST.failed = false; if (ST.noDelegate) { ST.noDelegate = false; ST.plan = null; ST.sigs = null; } }
   function restart(why) {
     ST.stalls++; ST.plan = null; ST.sigs = null; ST.pending = false; ST.visits = {}; ST.why = why;
     if (ST.delegate) { ST.delegate = false; ST.noDelegate = true; ST.failed = false; return; }
@@ -39,16 +42,17 @@
   me = {
     match: (shape, cfg) => !!SHAPES[shape] && cfg.planes.length > 0,
     next: (S, G) => {
-      if (HC.isSolved(S)) return null;
+      if (HC.isSolved(S)) { fresh(S); return null; }
       const key = S.cfg.shape + ':' + S.cfg.n;
-      if (ST.key !== key) { ST.key = key; ST.plan = null; ST.sigs = null; ST.pending = false; ST.failed = false; ST.delegate = false; ST.noDelegate = false; ST.visits = {}; ST.stalls = 0; }
-      if (ST.armed) { ST.armed = false; if (stalled(S)) restart('stalled'); }          // (counted only at the calls that follow a turn handed out)
-      if (ST.delegate) { const se = starEntry(), r = se ? se.next(S, G) : undefined; if (r && r !== 'wait') ST.armed = true; return r; }
+      if (ST.key !== key) { ST.key = key; ST.plan = null; ST.sigs = null; ST.pending = false; ST.failed = false; ST.delegate = false; ST.noDelegate = false; fresh(S); }
+      if (ST.game !== S) fresh(S);
+      if (ST.armed) { ST.armed = false; if (!(G && G.mode === 'play' && !G.auto) && stalled(S)) restart('stalled'); }          // (counted only at the calls that follow a turn handed out; not for hints: the player may ask as often as they like)
+      if (ST.delegate) { const se = starEntry(), r = se ? se.next(S, G) : undefined; if (r && r !== 'wait') ST.armed = true; if (r !== undefined) return r; restart('no table'); }          // (the star solver has no answer: the chain takes over)
       const i = find(S);
       if (i >= 0 && i < ST.plan.length) { ST.armed = true; const mv = Object.assign({ dur: ST.dur }, ST.plan[i]); if (i >= ((ST.info && ST.info.pre) || 0)) mv.trust = true; return mv; }          // (lattice turns were legal from the solved state; skipping the engine's bond check makes a big octahedron turn in milliseconds instead of 0.1 s)
       if (ST.plan) { ST.plan = null; ST.sigs = null; }
       if (ST.failed) return undefined;
-      if (!ST.pending) { const w = worker(); if (!w) return undefined; ST.pending = true; ST.id++; w.postMessage({ cmd: 'solve', id: ST.id, shape: S.cfg.shape, n: S.cfg.n, state: state(S), noDelegate: ST.noDelegate }); }
+      if (!ST.pending) { const w = worker(); if (!w) return undefined; ST.pending = true; ST.id++; w.postMessage({ cmd: 'solve', id: ST.id, shape: S.cfg.shape, n: S.cfg.n, state: state(S), noDelegate: ST.noDelegate, tried: !!(window.__phase && window.__phase.skip === S && window.__phase.err) }); }
       return 'wait';
     },
     plan: (S) => { if (ST.delegate) { const se = starEntry(); return se ? se.plan(S) : null; } const i = find(S); return i >= 0 ? ST.plan.slice(i) : null; },

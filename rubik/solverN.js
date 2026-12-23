@@ -1,13 +1,13 @@
-// NxN cubes (n >= 5, and penrose / pandora n >= 4): the auto solver that knows nothing of the scramble.  The reduction solver (solverN-core.js) runs in a Web Worker (solverN-worker.js), the whole plan comes back at once;
+// NxN cubes (n >= 5; n = 4 only when solver4-worker.js cannot run): the auto solver that knows nothing of the scramble.  The reduction solver (solverN-core.js) runs in a Web Worker (solverN-worker.js), the whole plan comes back at once;
 // registered in window.RBSOLVERS (see extSolver in game.js).
 (function () {
   'use strict';
   const S = { worker: null, key: null, ready: false, failed: false, pending: false, plan: null, sigs: null, id: 0, reqCol: null, P: null };
   const sigOf = (col) => String.fromCharCode.apply(null, col);
-  // cube5..7 and every custom size of the plain cube (n >= 5); penrose and pandora cubes have the moves of the plain cube, so their custom sizes n >= 4 (n = 3 has its own kociemba solver) go through the same solver
+  // cube4..7 and every custom size of the plain cube (n >= 4); penrose and pandora cubes have the moves of the plain cube, so their custom sizes n >= 4 (n = 3 has its own kociemba solver) go through the same solver
   function sizeOf(key) {
-    let m = /^cube(\d+)$/.exec(key || ''); if (m) return +m[1] >= 5 ? +m[1] : 0;
-    m = /^x:cube:(\d+)$/.exec(key || ''); if (m) return +m[1] >= 5 ? +m[1] : 0;
+    let m = /^cube(\d+)$/.exec(key || ''); if (m) return +m[1] >= 4 ? +m[1] : 0;
+    m = /^x:cube:(\d+)$/.exec(key || ''); if (m) return +m[1] >= 4 ? +m[1] : 0;
     m = /^x:cube(?:penrose|pandora):(\d+)$/.exec(key || ''); return m && +m[1] >= 4 ? +m[1] : 0;          // (penrose: the end orientation is fixed by orientFix below)
   }
   // turn the whole cube (every layer of one axis together), shortest first, until the puzzle calls it solved
@@ -52,7 +52,7 @@
   }
   window.RBSOLVERS = window.RBSOLVERS || [];
   window.RBSOLVERS.push({
-    match: function (key) { return sizeOf(key) >= 5; },
+    match: function (key) { return sizeOf(key) >= 4; },
     next: function (G, P) {
       init(G.key, P);
       if (S.plan) { const i = S.sigs.indexOf(sigOf(G.col)); if (i >= 0) return S.plan[i]; }

@@ -14,7 +14,7 @@
 (function (root) {
   'use strict';
   const isWorker = typeof window === 'undefined' && typeof importScripts === 'function';
-  if (isWorker) importScripts('sq1-core.js', 'solver-small-core.js');
+  if (isWorker) importScripts('sq1-core.js', 'solver-small-core.js', 'sq1-beam.js');
   const SQ = root.SQ1;
 
   /* ---------- sizes ---------- */
@@ -500,22 +500,35 @@
     }
     return out.map((m) => (m.t === 'r' ? { t: 'r', l: m.l, s: m.s } : { t: 's', h: m.h | 0 }));
   }
-  function solveModel(P, ids, m0, m1) {
-    const M = getModel(P); if (!M) return null;
-    let plan = null;
-    if (M.kind === 'A') plan = solveA(M, ids, m0, m1);
-    else if (M.kind === 'B') plan = solveB(M, ids, m0, m1);
-    else if (M.kind === 'U') plan = solveU(M, ids, m0, m1);
-    if (!plan) return null;
-    plan = mergePlan(plan, M.S);
-    if (M.kind === 'U') {
-      let fin = null; simU(M, ids, m0, m1, plan, (T, B, a, b) => { fin = [T.concat(B), a, b]; });
-      if (!fin || fin[1] || fin[2] || fin[0].some((v, i) => v !== i)) return null;
-    } else {
-      const fin = runPlan(M, ids, m0, m1, plan);
-      if (!fin || !isSolvedIds(M, fin)) return null;
+  // first the beam search of sq1-beam.js (short); what it cannot do in its time is left to the methods above
+  function beamModel(M) {
+    const u = M.kind === 'U', U = u ? M.np : M.S, lab = new Map(), col = [], cell = [], solved = []; for (let i = 0; i < 2 * U; i++) { const c = u ? i : clsOf(M, i); if (!lab.has(c)) { lab.set(c, col.length); col.push(u ? i : (i < U ? 0 : 4) + M.face[i % U]); cell.push(i); } solved.push(lab.get(c)); }
+    M.lab = solved; return root.SQBEAM.model(M.np, U, solved, (x, y) => !u && isDom(M, cell[x]) && cell[y] === cell[x] + 1 && pieceOf(M, cell[x]) === pieceOf(M, cell[y]), col, u ? U : 4);
+  }
+  // the state as the beam wants it; run(Q, start, middle) gives a path or null -> the plan
+  function onBeam(M, ids, m0, m1, run) {
+    if (!root.SQBEAM) return null; const Q = beamModel(M), U = Q.U, w = M.S / U, a = Array.from(ids, (x) => M.lab[x]), over = !!m1, flip = (o) => { const r = []; for (let j = 0; j < U; j++) r.push(a[o + mod(Q.h - 1 - j, U)]); return r; };          // the left half of the middle layer is flipped: seen from the other side
+    const plan = (path) => path && path.map(([l, p]) => (l === 2 ? { t: 's', h: 0 } : { t: 'r', l: over ? 1 - l : l, s: over ? (p > U / 2 ? p - U : p) * w : (p < U / 2 ? -p : U - p) * w })); return run(Q, over ? flip(U).concat(flip(0)) : a, m0 ^ m1, plan);
+  }
+  function solveModel(P, ids, m0, m1, ms) {
+    const M = getModel(P); if (!M) return null; ms = ms || Math.max(1500, Math.min(2500, 50 * M.S));
+    const late = M.kind === 'B' && M.S >= 40;          // big half sizes: the beam hardly ever gets there and the other way needs seconds for its table: that one first, the beam only while the player looks at the puzzle
+    return checked(M, ids, m0, m1, onBeam(M, ids, m0, m1, (Q, st, m, plan) => { const r = late ? { path: null, stat: [['later']] } : root.SQBEAM.solve(Q, st, m, ms, Math.min(2 * ms, 3000)); api.beam = r.stat; return plan(r.path); })) || checked(M, ids, m0, m1, M.kind === 'A' ? solveA(M, ids, m0, m1) : M.kind === 'B' ? solveB(M, ids, m0, m1) : solveU(M, ids, m0, m1));
+  }
+  // the player only looks at the puzzle, nobody waits: `ms` more for a plan of less than `len` turns, in steps.  Every call of the function that comes back works for about 40 ms: undefined = go on, then the plan or null
+  function longer(P, ids, m0, m1, len, ms) {
+    const M = getModel(P); return onBeam(M, ids, m0, m1, (Q, st, m, plan) => { const go = root.SQBEAM.longer(Q, st, m, len, ms); return () => { const r = go(); return r === undefined ? r : checked(M, ids, m0, m1, plan(r)); }; });
+  }
+  // the plan without loops, or null when it does not solve the puzzle
+  function checked(M, ids, m0, m1, plan) {
+    if (!plan) return null; const P = M.Ly.P;
+    for (;;) {          // a state that comes twice is a loop: what lies between is cut out (single sectors: pieces of one colour are the same)
+      plan = mergePlan(plan, M.S); const ks = planKeys(P, ids, m0, m1, plan, M.kind !== 'U' && M.lab), last = new Map(ks.map((k, j) => [k, j])), i = ks.findIndex((k, j) => last.get(k) !== j);
+      if (i < 0) break; plan.splice(i, last.get(ks[i]) - i);
     }
-    return plan;
+    const u = M.kind === 'U', run = (x, a, b, w) => { if (!u) return runPlan(M, x, a, b, w); let r = null; simU(M, x, a, b, w, (T, B, c, d) => { r = { ids: T.concat(B), m0: c, m1: d }; }); return r; };
+    if (!M.goals) M.goals = [[], [{ t: 's', h: 0 }, { t: 's', h: 1 }]].map((w) => run(u ? Array.from({ length: 2 * M.np }, (_, i) => i) : solvedIds(M), 0, 0, w).ids);          // solved, and the same with the whole puzzle turned over
+    const fin = run(ids, m0, m1, plan); return fin && fin.m0 === fin.m1 && M.goals[fin.m0].every((g, i) => fin.ids[i] === g || (!u && !isDom(M, g) && clsOf(M, fin.ids[i]) === clsOf(M, g))) ? plan : null;
   }
   function hashState(ids, m0, m1) {
     let a = 0x811c9dc5 | 0, b = 0x9e3779b9 | 0;
@@ -524,12 +537,12 @@
     return (a >>> 0) * 1048576 + ((b >>> 0) & 0xFFFFF);
   }
   // hashes of the states before every move of the plan and after the last (the page finds its place in the plan by them)
-  function planKeys(P, ids, m0, m1, plan) {
+  function planKeys(P, ids, m0, m1, plan, lab) {          // lab: hashes of the colours instead of the single pieces
     const M = getModel(P), keys = [];
     if (M.kind === 'U') { simU(M, ids, m0, m1, plan, (T, B, a, b) => { keys.push(hashState(T.concat(B), a, b)); }); return keys; }
     const S = M.S, T = ids.slice(0, S), B = ids.slice(S, 2 * S); let a = m0, b = m1;
     const cur = new Int16Array(2 * S);
-    const push = () => { cur.set(T, 0); cur.set(B, S); keys.push(hashState(cur, a, b)); };
+    const push = () => { cur.set(T, 0); cur.set(B, S); if (lab) for (let i = 0; i < 2 * S; i++) cur[i] = lab[cur[i]]; keys.push(hashState(cur, a, b)); };
     push();
     for (const mv of plan) {
       if (mv.t === 'r') rotArr(mv.l ? B : T, mv.s); else { sliceArr(M, T, B, mv.h); if (mv.h) b ^= 1; else a ^= 1; }
@@ -561,18 +574,21 @@
     }
     return out;
   }
-  const api = { stat: { finds: 0, states: 0, depth: {}, triple: 0 }, hashState: hashState, planKeys: planKeys, _expand: expandShape, _shapeKey: shapeKey, _normRing: normRing, _clusterStart: clusterStart, _ksol: ksolState, _pieceOf: pieceOf, _solveA: solveA, _solveB: solveB, _M: () => MODELS, _merge: mergePlan, getModel: getModel, readIds: readIds, solveModel: solveModel, runPlan: runPlan, isSolvedIds: isSolvedIds };
+  const api = { stat: { finds: 0, states: 0, depth: {}, triple: 0 }, hashState: hashState, planKeys: planKeys, _expand: expandShape, _shapeKey: shapeKey, _normRing: normRing, _clusterStart: clusterStart, _ksol: ksolState, _pieceOf: pieceOf, _solveA: solveA, _solveB: solveB, _M: () => MODELS, _merge: mergePlan, getModel: getModel, readIds: readIds, solveModel: solveModel, longer: longer, runPlan: runPlan, isSolvedIds: isSolvedIds };
   root.SQ1N = api;
 
   /* ---------- worker side ---------- */
   if (isWorker) {
+    let job = 0; const MORE = 4000;
     root.onmessage = function (ev) {
-      const m = ev.data;
+      const m = ev.data, me = ++job;
       try {
-        if (m.cmd === 'init') root.postMessage({ cmd: 'init' });
+        if (m.cmd === 'init') { const M = getModel(m.P); if (M && root.SQBEAM) beamModel(M); }          // (the table near the solved state)
         else if (m.cmd === 'solve') {
-          const t0 = Date.now(), ids = Int16Array.from(m.ids), plan = solveModel(m.P, ids, m.m0, m.m1);
-          root.postMessage({ cmd: 'plan', id: m.id, plan: plan, keys: plan ? planKeys(m.P, ids, m.m0, m.m1, plan) : null, ms: Date.now() - t0 });
+          const t0 = Date.now(), ids = Int16Array.from(m.ids), send = (plan, better) => root.postMessage({ cmd: 'plan', id: m.id, plan: plan, keys: plan ? planKeys(m.P, ids, m.m0, m.m1, plan) : null, ms: Date.now() - t0, better: better }), plan = solveModel(m.P, ids, m.m0, m.m1); send(plan);
+          if (m.ahead && plan && api.beam && api.beam[0][0] !== 'table') setTimeout(() => {          // (an answer from the table is the shortest; a message that has come in the meantime goes first)
+            if (me !== job) return; const run = longer(m.P, ids, m.m0, m.m1, plan.length, MORE), next = () => { if (me !== job) return; const r = run(); if (r === undefined) setTimeout(next, 0); else if (r) send(r, true); }; if (run) next();
+          }, 0);
         }
       } catch (e) { root.postMessage({ cmd: 'plan', id: m.id, plan: null, error: String(e && e.message || e) }); }
     };
@@ -581,26 +597,28 @@
 
   /* ---------- page side: registered with the hook of sq1.js ---------- */
   if (typeof window !== 'undefined') {
-    const PS = { worker: null, failed: false, pending: false, id: 0, plan: null, keys: null, sync: false, pos: 0, P: 0 };
+    const PS = { worker: null, failed: false, pending: false, id: 0, plan: null, keys: null, better: null, sync: false, pos: 0, P: 0, asked: null, miss: null, bad: 0 };
+    const got = (plan, ks) => { PS.pending = false; if (plan) { PS.plan = plan; PS.keys = ks; PS.pos = 0; PS.bad = 0; } else { PS.miss = PS.asked; if (++PS.bad > 2) PS.failed = true; } };          // (no answer: only this state goes back through its history; the third time in a row the solver is given up)
     function startWorker() {
       if (PS.worker || PS.failed || PS.sync) return;
       if (new URLSearchParams(location.search).get('noworker')) { PS.sync = true; return; }
       try {
         PS.worker = new Worker('sq1-solve-n.js');
-        PS.worker.onmessage = (ev) => { const m = ev.data; if (m.cmd === 'plan' && m.id === PS.id) { PS.pending = false; if (m.plan) { PS.plan = m.plan; PS.keys = m.keys; PS.pos = 0; } else PS.failed = true; } };
+        PS.worker.onmessage = (ev) => { const m = ev.data; if (m.cmd !== 'plan' || m.id !== PS.id) return; if (m.better) PS.better = m; else got(m.plan, m.keys); };
         PS.worker.onerror = () => { PS.worker = null; PS.sync = true; PS.pending = false; };
-        PS.worker.postMessage({ cmd: 'init' });
       } catch (e) { PS.worker = null; PS.sync = true; }
     }
-    function request(P, ids, m0, m1) {
+    function request(P, ids, m0, m1, ahead, key) {
+      PS.better = null; PS.asked = key;
       if (PS.sync) {
-        try { const plan = solveModel(P, ids, m0, m1); if (plan) { PS.plan = plan; PS.keys = planKeys(P, ids, m0, m1, plan); PS.pos = 0; } else PS.failed = true; } catch (e) { PS.failed = true; }
+        try { const plan = solveModel(P, ids, m0, m1, 600); got(plan, plan && planKeys(P, ids, m0, m1, plan)); } catch (e) { got(null); }
         return;
       }
-      PS.pending = true; PS.id++; PS.worker.postMessage({ cmd: 'solve', id: PS.id, P: P, ids: Array.from(ids), m0: m0, m1: m1 });
+      PS.pending = true; PS.id++; PS.worker.postMessage({ cmd: 'solve', id: PS.id, P: P, ids: Array.from(ids), m0: m0, m1: m1, ahead: ahead });
     }
     function index(key) {
       if (!PS.plan) return -1;
+      const b = PS.better; if (b && b.keys[0] === key) { PS.plan = b.plan; PS.keys = b.keys; PS.pos = 0; PS.better = null; }          // a shorter plan that came later takes the place of the first one as long as no turn has been made
       const k = PS.keys;
       if (k[PS.pos] === key) return PS.pos;
       if (k[PS.pos + 1] === key) return ++PS.pos;
@@ -613,15 +631,16 @@
     }
     root.SQSOLVERS = root.SQSOLVERS || [];
     root.SQSOLVERS.push({
-      match: (n) => { try { return !!getModel(SQ.pieceCount(n)); } catch (e) { return false; } },
+      ahead: true, match: (n) => { try { return !!getModel(SQ.pieceCount(n)); } catch (e) { return false; } },
+      warm: (n) => { startWorker(); if (PS.worker) PS.worker.postMessage({ cmd: 'init', P: SQ.pieceCount(n) }); },
       next: (S, G) => {
         if (SQ.isSolved(S)) return null;
         const st = look(S); if (!st) return undefined;
         startWorker();
         let i = index(st.key); if (i >= 0 && i < PS.plan.length) return PS.plan[i];
-        if (PS.failed) return undefined;
+        if (PS.failed || PS.miss === st.key) return undefined;
         if (PS.pending) return 'wait';
-        PS.plan = null; request(st.P, st.ids, st.m0, st.m1); if (PS.pending) return 'wait';
+        PS.plan = null; request(st.P, st.ids, st.m0, st.m1, !!(G && G.ahead), st.key); if (PS.pending) return 'wait';
         i = index(st.key); return i >= 0 && i < PS.plan.length ? PS.plan[i] : undefined;
       },
       plan: (S) => {

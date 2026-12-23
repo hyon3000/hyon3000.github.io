@@ -1,5 +1,5 @@
 // The four puzzles (geometry -> RBEngine.build) and their solvers.
-//   cube   : 3x3x3 cube, Kociemba two-phase solver (vendor/cubejs, MIT) run in a Web Worker - see game.js
+//   cube   : 3x3x3 cube, two-phase solver (cube3-core.js) run in a Web Worker - see game.js
 //   tetra  : tetrahedron (tips + two layers per vertex, 36 stickers), exact table solver (BFS over 933,120 core states + tips)
 //   octa   : face-turning octahedron (8 triangular faces, 3x3 triangles each = 72 stickers), solved by undoing the history
 //   dodeca : dodecahedron (12 pentagonal faces, 11 stickers each = 132), solved by undoing the history
@@ -35,7 +35,7 @@
     const lines = [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map((ax) => ({ axis: ax, n: 4, bands: bands }));
     return { name: nl === 3 ? 'cube' : 'cube' + nl, facets: facets, stickers: stickers, lines: lines, scale: 1 / (nl * Math.sqrt(3)), gap: nl === 3 ? 0.08 : 0.07 };
   }
-  // Kociemba facelet order (U1..U9 R1.. F1.. D1.. L1.. B1..): right / down vectors of every face as drawn in the cube.js net
+  // Kociemba facelet order (U1..U9 R1.. F1.. D1.. L1.. B1..): right / down vectors of every face as drawn in the net (also the order that cube3-core.js reads)
   const FR = { U: [1, 0, 0], R: [0, 0, -1], F: [1, 0, 0], D: [1, 0, 0], L: [0, 0, 1], B: [-1, 0, 0] };
   const FD = { U: [0, 0, 1], R: [0, -1, 0], F: [0, -1, 0], D: [0, 0, -1], L: [0, -1, 0], B: [0, -1, 0] };
   function cubeExtras(P) {
@@ -49,37 +49,11 @@
       }
     });
     P.faceletSlot = faceletSlot;
-    // line index of axis x,y,z = 0,1,2 ; band 0 = positive cap, 1 = middle, 2 = negative cap
-    P.faceMove = {};
-    FACE_ORDER.forEach((nm) => {
-      const n = FACE[nm], li = n[0] ? 0 : n[1] ? 1 : 2, sgn = n[0] + n[1] + n[2];
-      P.faceMove[nm] = { b: li * 3 + (sgn > 0 ? 0 : 2), d: -sgn };         // clockwise seen from outside = -90 deg about the outward normal
-    });
-    P.faceletString = function (col) {
-      const centreOf = {};     // colour -> letter of the face whose centre has it
-      FACE_ORDER.forEach((nm, fi) => { centreOf[col[P.facetStk[fi][4]]] = nm; });
-      let s = '';
-      for (let i = 0; i < 54; i++) { const ch = centreOf[col[faceletSlot[i]]]; if (!ch) return null; s += ch; }
-      return s;
-    };
-    P.parseAlg = function (alg) {
-      const out = [];
-      alg.trim().split(/\s+/).forEach((tok) => {
-        if (!tok) return;
-        const mv = P.faceMove[tok[0]]; if (!mv) throw new Error('bad token ' + tok);
-        if (tok[1] === '2') { out.push({ b: mv.b, d: mv.d }, { b: mv.b, d: mv.d }); }
-        else if (tok[1] === "'") out.push({ b: mv.b, d: -mv.d }); else out.push({ b: mv.b, d: mv.d });
-      });
-      return out;
-    };
-    P.moveName = function (b, d) {
-      for (const nm of FACE_ORDER) { const mv = P.faceMove[nm]; if (mv.b === b) return d === mv.d ? nm : nm + "'"; }
-      const li = Math.floor(b / 3); return ['M', 'E', 'S'][li] + (d > 0 ? '+' : '-');
-    };
+    P.facelets = (col) => faceletSlot.map((i) => FACE_ORDER[col[i]]).join('');          // the colours as they stand (54 letters); band = axis x, y, z * 3 + 0 positive cap, 1 middle, 2 negative cap
   }
 
-  // ---------------- 2x2x2: optimal solver ----------------
-  // 3,674,160 positions (corner 0 fixed): corner permutation (5040) x orientation (3^7), BFS table of the quarter-turn distance (God's number 14).
+  // ---------------- 2x2x2 (also the penrose one, where only one orientation is solved): optimal solver ----------------
+  // 3,674,160 positions (corner 0 fixed): corner permutation (5040) x orientation of six corners (3^6, the seventh follows), table of the distance in turns (a half turn is one turn; at most 11).
   // A state with any whole-cube orientation is first rotated until the reference corner piece sits in its home place; the moves found there are
   // translated back with the same rotation, so every kind of turn the player may have made (both halves of every axis) is handled.
   function cube2Extras(P) {
@@ -123,8 +97,8 @@
         }
         return col;
       }
-      // canonical moves: the positive half of every axis (they never touch corner 0 = the all-negative corner), both directions
-      const moves = []; for (let li = 0; li < 3; li++) for (const d of [1, -1]) moves.push({ li: li, d: d, b: li * 2, m: P.moveOf(li * 2, d) });
+      // canonical moves: a quarter turn of the positive half of every axis (they never touch corner 0 = the all-negative corner); one, two or three of them = one turn
+      const moves = [0, 1, 2].map((li) => ({ li: li, m: P.moveOf(li * 2, 1) }));
       const posMap = [], delta = [];
       moves.forEach((mv) => {
         const id = { perm: [0, 1, 2, 3, 4, 5, 6, 7], ori: [0, 0, 0, 0, 0, 0, 0, 0] }, st = encode(P.apply(decode(id), mv.m));
@@ -133,28 +107,39 @@
         if (pm[0] !== 0 || dl[0] !== 0) throw new Error('cube2: corner 0 moved');
         posMap.push(pm); delta.push(dl);
       });
-      // tables: permutation (7 pieces at positions 1..7 -> rank), orientation (7 digits, base 3)
+      // tables: permutation (7 pieces at positions 1..7 -> rank), orientation (positions 1..6 -> 6 digits, base 3; all of them add up to 0)
       const FACT = [1, 1, 2, 6, 24, 120, 720];
       function rankPerm(a) { let r = 0; for (let i = 0; i < 7; i++) { let c = 0; for (let j = i + 1; j < 7; j++) if (a[j] < a[i]) c++; r += c * FACT[6 - i]; } return r; }
       function unrankPerm(r) { const av = [0, 1, 2, 3, 4, 5, 6], out = []; for (let i = 0; i < 7; i++) { const f = FACT[6 - i], c = Math.floor(r / f); r -= c * f; out.push(av.splice(c, 1)[0]); } return out; }
-      const NP = 5040, NO = 2187, PM = moves.map(() => new Uint16Array(NP)), OM = moves.map(() => new Uint16Array(NO));
+      const NP = 5040, NO = 729, PM = moves.map(() => new Uint16Array(NP)), OM = moves.map(() => new Uint16Array(NO));
       for (let r = 0; r < NP; r++) {
         const a = unrankPerm(r);              // a[pos-1] = piece-1
         moves.forEach((mv, mi) => { const n = new Array(7); for (let p = 1; p < 8; p++) n[posMap[mi][p] - 1] = a[p - 1]; PM[mi][r] = rankPerm(n); });
       }
       for (let o = 0; o < NO; o++) {
-        const dg = []; let x = o; for (let i = 0; i < 7; i++) { dg.push(x % 3); x = Math.floor(x / 3); }       // dg[pos-1]
-        moves.forEach((mv, mi) => { const n = new Array(7); for (let p = 1; p < 8; p++) n[posMap[mi][p] - 1] = (dg[p - 1] + delta[mi][p]) % 3; let v = 0; for (let i = 6; i >= 0; i--) v = v * 3 + n[i]; OM[mi][o] = v; });
+        const dg = []; let x = o, y = 0; for (let i = 0; i < 6; i++) { dg.push(x % 3); y += 2 * (x % 3); x = Math.floor(x / 3); } dg.push(y % 3);       // dg[pos-1]
+        moves.forEach((mv, mi) => { const n = new Array(7); for (let p = 1; p < 8; p++) n[posMap[mi][p] - 1] = (dg[p - 1] + delta[mi][p]) % 3; let v = 0; for (let i = 5; i >= 0; i--) v = v * 3 + n[i]; OM[mi][o] = v; });
       }
-      const dist = new Int8Array(NP * NO).fill(-1), queue = new Int32Array(3674160 + 10);
-      let qh = 0, qt = 0; dist[0] = 0; queue[qt++] = 0;
-      while (qh < qt) {
-        const s = queue[qh++], r = (s / NO) | 0, o = s - r * NO, d = dist[s] + 1;
-        for (let mi = 0; mi < 6; mi++) { const ns = PM[mi][r] * NO + OM[mi][o]; if (dist[ns] < 0) { dist[ns] = d; queue[qt++] = ns; } }
+      // turns to the solved state, level by level: forwards from the states of the last level, and once most states are known backwards (an unknown state looks for a neighbour of the last level)
+      const N = NP * NO, dist = new Int8Array(N).fill(-1), queue = new Int32Array(N);
+      let qh = 0, qt = 1, depth = 0; dist[0] = 0;
+      for (; qt < N / 2; depth++) for (const end = qt; qh < end;) {
+        const s = queue[qh++], r0 = (s / NO) | 0, o0 = s - r0 * NO;
+        for (let mi = 0; mi < 3; mi++) { const pm = PM[mi], om = OM[mi]; let r = r0, o = o0; for (let q = 0; q < 3; q++) { r = pm[r]; o = om[o]; const ns = r * NO + o; if (dist[ns] < 0) { dist[ns] = depth + 1; queue[qt++] = ns; } } }
+      }
+      let left = N - qt; const rest = queue.subarray(0, left); { let j = 0; for (let s = 0; s < N; s++) if (dist[s] < 0) rest[j++] = s; }
+      for (; left; depth++) {
+        let j = 0;
+        for (let i = 0; i < left; i++) {
+          const s = rest[i], r0 = (s / NO) | 0, o0 = s - r0 * NO; let hit = false;
+          for (let mi = 0; mi < 3 && !hit; mi++) { const pm = PM[mi], om = OM[mi]; let r = r0, o = o0; for (let q = 0; q < 3 && !hit; q++) { r = pm[r]; o = om[o]; hit = dist[r * NO + o] === depth; } }
+          if (hit) dist[s] = depth + 1; else rest[j++] = s;
+        }
+        if (j === left) throw new Error('cube2: states out of reach'); left = j;
       }
       // the 24 whole-cube rotations: matrix + sticker permutation
       const rots = [], seenM = {};
-      const gx = [[1, 0, 0], [0, 0, -1], [0, 1, 0]], gy = [[0, 0, 1], [0, 1, 0], [-1, 0, 0]];
+      const gx = [[1, 0, 0], [0, 0, -1], [0, 1, 0]], gy = [[0, 0, 1], [0, 1, 0], [-1, 0, 0]], gz = [[0, -1, 0], [1, 0, 0], [0, 0, 1]];
       const mmul = (A, B) => A.map((row, i) => [0, 1, 2].map((j) => row[0] * B[0][j] + row[1] * B[1][j] + row[2] * B[2][j]));
       const I3 = [[1, 0, 0], [0, 1, 0], [0, 0, 1]], fr = [I3]; seenM[JSON.stringify(I3)] = 1;
       for (let i = 0; i < fr.length; i++) [gx, gy].forEach((g) => { const m = mmul(g, fr[i]), key = JSON.stringify(m); if (!seenM[key]) { seenM[key] = 1; fr.push(m); } });
@@ -163,22 +148,43 @@
         for (let i = 0; i < P.N; i++) { const c = P.stickers[i].c, q = [0, 1, 2].map((r) => M[r][0] * c[0] + M[r][1] * c[1] + M[r][2] * c[2]); let f = -1; for (let j = 0; j < P.N; j++) { const cj = P.stickers[j].c; if (Math.abs(cj[0] - q[0]) < 1e-6 && Math.abs(cj[1] - q[1]) < 1e-6 && Math.abs(cj[2] - q[2]) < 1e-6) { f = j; break; } } perm[i] = f; }
         rots.push({ M: M, perm: perm });
       });
+      let plan = [], sigs = [];          // the plan in use: steps {b, d} and the colouring before each of them
+      const sigOf = (col) => String.fromCharCode.apply(null, col);
+      // the words [[axis, quarter turns 1-3], ...] of exactly n turns that solve a state, those with the fewest quarter steps first; twice: both halves of an axis may turn one after the other
+      function words(pr, po, n, twice) {
+        const out = [], w = [];
+        (function rec(r0, o0, left) {
+          if (!left) { out.push(w.slice()); return; }
+          const l = w.length, no = l && !(twice && !(l > 1 && w[l - 2][0] === w[l - 1][0])) ? w[l - 1][0] : -1;
+          for (let mi = 0; mi < 3 && out.length < 4000; mi++) if (mi !== no) { let r = r0, o = o0; for (let q = 1; q < 4; q++) { r = PM[mi][r]; o = OM[mi][o]; if (dist[r * NO + o] < left) { w.push([mi, q]); rec(r, o, left - 1); w.pop(); } } }
+        })(pr, po, n);
+        const steps = (x) => x.reduce((c, t) => c + (t[1] === 2 ? 2 : 1), 0); return out.sort((x, y) => steps(x) - steps(y));
+      }
+      // every turn can be made with the half of corner 0 instead (the other way round): the same, but the whole cube stands turned after it.  P.twins: only one orientation is solved, so the halves [0 / 1, ...] of
+      // a word are chosen in such a way that rotation m ends as the identity (null: impossible)
+      const turned = rots.map((R) => [0, 1, 2].map((li) => { let m = R.M; const l = [0]; for (let q = 1; q < 4; q++) { m = mmul(li === 0 ? gx : li === 1 ? gy : gz, m); l.push(rots.findIndex((x) => String(x.M) === String(m))); } return l; }));          // [rotation][axis][quarter turns]
+      function halves(w, m) {
+        let cur = new Map([[m * 2, 0]]); const lv = [cur];
+        w.forEach((t, i) => { const nx = new Map(); cur.forEach((_, k) => { for (let h = 0; h < 2; h++) if (!(i && w[i - 1][0] === t[0] && h === (k & 1))) { const k2 = (h ? turned[k >> 1][t[0]][t[1]] : k >> 1) * 2 + h; if (!nx.has(k2)) nx.set(k2, k); } }); lv.push(cur = nx); });
+        let k = cur.has(0) ? 0 : 1; if (!cur.has(k)) return null; const r = []; for (let i = w.length; i > 0; i--) { r.unshift(k & 1); k = lv[i].get(k); } return r;
+      }
+      function setPlan(col, c) {
+        plan = []; sigs = []; let m = rots.indexOf(c.r), w = null, h = null;
+        for (let n = c.d; !h; n++) for (w of words(c.pr, c.po, n, !!P.twins)) { h = P.twins ? halves(w, m) : w.map(() => 0); if (h) break; }
+        w.forEach((t, i) => {
+          const v = rots[m].M[t[0]], li = Math.abs(v[0]) > 0.5 ? 0 : Math.abs(v[1]) > 0.5 ? 1 : 2, up = v[li] > 0, q = up === !h[i] ? t[1] : 4 - t[1], st = { b: li * 2 + (up === !h[i] ? 0 : 1), d: q === 3 ? -1 : 1 };     // M^T e: the same half in the frame of the real cube
+          for (let k = q === 2 ? 2 : 1; k > 0; k--) { plan.push(st); sigs.push(sigOf(col)); col = P.apply(col, P.moveOf(st.b, st.d)); }
+          if (h[i]) m = turned[m][t[0]][t[1]];
+        });
+      }
       S = {
-        states: qt, maxDepth: dist[queue[qt - 1]], ms: Date.now() - t0, dist: dist,
-        // distance (quarter turns) of a state in any orientation, -1 when it is not a valid state
+        states: N, maxDepth: depth, ms: Date.now() - t0, dist: dist,
+        // distance (turns, a half turn is one) of a state in any orientation, -1 when it is not a valid state
         distance: function (col) { const c = canon(col); return c ? c.d : -1; },
-        // next move toward the solved state: {b, d} | null when solved | undefined when the state is not reachable
+        // next step toward the solved state: {b, d} | null when solved | undefined when the state is not reachable
         next: function (col) {
-          const c = canon(col); if (!c) return undefined; if (c.d === 0) return null;
-          const r0 = c.r;
-          for (let mi = 0; mi < 6; mi++) {
-            const ns = PM[mi][c.pr] * NO + OM[mi][c.po]; if (dist[ns] !== c.d - 1) continue;
-            const mv = moves[mi], e = [0, 0, 0]; e[mv.li] = 1;
-            const v = [0, 1, 2].map((q) => r0.M[0][q] * e[0] + r0.M[1][q] * e[1] + r0.M[2][q] * e[2]);     // M^T e: the same half-space in the frame of the real cube
-            const li = Math.abs(v[0]) > 0.5 ? 0 : Math.abs(v[1]) > 0.5 ? 1 : 2, sgn = v[li] > 0 ? 1 : -1;
-            return sgn > 0 ? { b: li * 2, d: mv.d } : { b: li * 2 + 1, d: -mv.d };
-          }
-          return undefined;
+          let i = sigs.indexOf(sigOf(col)); if (i < 0) { const c = canon(col); if (!c) return undefined; if (P.isSolved(col)) return null; setPlan(col, c); i = 0; }
+          return plan[i];
         },
       };
       function canon(col) {
@@ -186,8 +192,8 @@
           const rp = rots[ri].perm, c2 = new Uint8Array(P.N); for (let i = 0; i < P.N; i++) c2[rp[i]] = col[i];
           const st = encode(c2); if (!st || st.perm[0] !== 0 || st.ori[0] !== 0) continue;
           const a = []; for (let p = 1; p < 8; p++) a.push(st.perm[p] - 1);
-          let o = 0; for (let p = 7; p >= 1; p--) o = o * 3 + st.ori[p];
-          const pr = rankPerm(a), d = dist[pr * NO + o]; if (d < 0) return null;
+          let o = 0; for (let p = 6; p >= 1; p--) o = o * 3 + st.ori[p];
+          if (st.ori.reduce((x, y) => x + y) % 3) return null; const pr = rankPerm(a), d = dist[pr * NO + o];
           return { r: rots[ri], pr: pr, po: o, d: d };
         }
         return null;
@@ -724,11 +730,14 @@
     const N = 160, gx = (i) => -1 + 2 * i / N, cx = (i) => -1 + (2 * i + 1) / N;
     // the regions of one face (in its own frame (u, w) with the point  normal + u x + w y): cells of equal "inside which sphere" signature, their outlines moved onto the true circles
     function faceStickers(f, fi) {
-      const sig = new Array(N * N), to3 = (a, b) => V.add(f.normal, V.add(V.mul(f.u, a), V.mul(f.w, b)));
-      for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
-        const q = to3(cx(i), cx(j)); let key = '';
-        spheres.forEach((s) => { const c = s.c, d2 = (q[0] - c[0]) * (q[0] - c[0]) + (q[1] - c[1]) * (q[1] - c[1]) + (q[2] - c[2]) * (q[2] - c[2]); key += d2 < s.r * s.r ? '1' : '0'; });
-        sig[j * N + i] = key;
+      const to3 = (a, b) => V.add(f.normal, V.add(V.mul(f.u, a), V.mul(f.w, b))), NS = spheres.length, ids = [], sig = new Int32Array(N * N), names = [];          // sig: number of the signature of a cell, names: the signatures ('1' = inside that sphere)
+      const bits = new Uint8Array(NS * N * N); spheres.forEach((s, b) => { const c = s.c, rr = s.r * s.r, n = f.normal, u = f.u, w = f.w; for (let j = 0, t = b * N * N; j < N; j++) for (let i = 0; i < N; i++, t++) { const A = cx(i), B = cx(j), q0 = n[0] + (u[0] * A + w[0] * B), q1 = n[1] + (u[1] * A + w[1] * B), q2 = n[2] + (u[2] * A + w[2] * B); if ((q0 - c[0]) * (q0 - c[0]) + (q1 - c[1]) * (q1 - c[1]) + (q2 - c[2]) * (q2 - c[2]) < rr) bits[t] = 1; } });
+      for (let t = 0; t < N * N; t++) {
+        let id = 0; for (let b = 0, q = 0; b < NS; q++) {          // 30 spheres at a time: (number of the bits before, these bits) -> number
+          let h = id; for (const e = Math.min(NS, b + 30); b < e; b++) h = h * 2 + bits[b * N * N + t];
+          const m = ids[q] || (ids[q] = new Map()); id = m.get(h); if (id === undefined) { m.set(h, id = m.size); if (b === NS) { let k = ''; for (let c = 0; c < NS; c++) k += bits[c * N * N + t] ? '1' : '0'; names[id] = k; } }
+        }
+        sig[t] = id;
       }
       const comp = new Int32Array(N * N).fill(-1), regions = [];
       for (let s0 = 0; s0 < N * N; s0++) {
@@ -736,14 +745,17 @@
         const id = regions.length, cells = [s0], key = sig[s0]; comp[s0] = id;
         for (let h = 0; h < cells.length; h++) {
           const c = cells[h], i = c % N, j = (c - i) / N;
-          [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach((d) => { const a = i + d[0], b = j + d[1]; if (a < 0 || b < 0 || a >= N || b >= N) return; const t = b * N + a; if (comp[t] < 0 && sig[t] === key) { comp[t] = id; cells.push(t); } });
+          if (i + 1 < N && comp[c + 1] < 0 && sig[c + 1] === key) { comp[c + 1] = id; cells.push(c + 1); }
+          if (i > 0 && comp[c - 1] < 0 && sig[c - 1] === key) { comp[c - 1] = id; cells.push(c - 1); }
+          if (j + 1 < N && comp[c + N] < 0 && sig[c + N] === key) { comp[c + N] = id; cells.push(c + N); }
+          if (j > 0 && comp[c - N] < 0 && sig[c - N] === key) { comp[c - N] = id; cells.push(c - N); }
         }
         regions.push(cells);
       }
       const circ = spheres.map((s) => { const dn = 1 - V.dot(s.c, f.normal), r2 = s.r * s.r - dn * dn; return { x: V.dot(s.c, f.u), y: V.dot(s.c, f.w), r: r2 > 1e-9 ? Math.sqrt(r2) : 0 }; });
       function smooth(i, j) {
         const x = gx(i), y = gx(j), sg = [];
-        [[i - 1, j - 1], [i, j - 1], [i - 1, j], [i, j]].forEach((q) => { if (q[0] >= 0 && q[1] >= 0 && q[0] < N && q[1] < N) sg.push(sig[q[1] * N + q[0]]); });
+        [[i - 1, j - 1], [i, j - 1], [i - 1, j], [i, j]].forEach((q) => { if (q[0] >= 0 && q[1] >= 0 && q[0] < N && q[1] < N) sg.push(names[sig[q[1] * N + q[0]]]); });
         const D = []; for (let b = 0; b < sg[0].length; b++) if (sg.some((s) => s[b] !== sg[0][b]) && circ[b].r > 0) D.push(b);
         const bx = i === 0 || i === N, by = j === 0 || j === N;
         if (bx && by) return [x, y];
@@ -764,16 +776,16 @@
       }
       regions.forEach((cells, id) => {
         if (cells.length < 4) return;          // a speck of the grid
-        const out = new Map(), add = (a, b, c2, d) => { const kk = a + ',' + b; if (!out.has(kk)) out.set(kk, []); out.get(kk).push([c2, d]); };
-        cells.forEach((c) => {
-          const i = c % N, j = (c - i) / N, inC = (a, b) => a >= 0 && b >= 0 && a < N && b < N && comp[b * N + a] === id;
-          if (!inC(i, j - 1)) add(i, j, i + 1, j); if (!inC(i + 1, j)) add(i + 1, j, i + 1, j + 1); if (!inC(i, j + 1)) add(i + 1, j + 1, i, j + 1); if (!inC(i - 1, j)) add(i, j + 1, i, j);
-        });
+        const out = new Map(), add = (a, b, c2, d) => { const kk = b * (N + 1) + a, l = out.get(kk); if (l) l.push([c2, d]); else out.set(kk, [[c2, d]]); };
+        for (let h = 0; h < cells.length; h++) {
+          const c = cells[h], i = c % N, j = (c - i) / N;
+          if (j === 0 || comp[c - N] !== id) add(i, j, i + 1, j); if (i === N - 1 || comp[c + 1] !== id) add(i + 1, j, i + 1, j + 1); if (j === N - 1 || comp[c + N] !== id) add(i + 1, j + 1, i, j + 1); if (i === 0 || comp[c - 1] !== id) add(i, j + 1, i, j);
+        }
         let best = null, bestA = -1;
         while (out.size) {
-          const k0 = out.keys().next().value, loop = [], parts = k0.split(',').map(Number); let cur = parts;
+          const k0 = out.keys().next().value, loop = [], parts = [k0 % (N + 1), Math.floor(k0 / (N + 1))]; let cur = parts;
           for (let guard = 0; guard < 4 * N * N; guard++) {
-            loop.push(cur); const kk = cur[0] + ',' + cur[1], l = out.get(kk); if (!l) break;
+            loop.push(cur); const kk = cur[1] * (N + 1) + cur[0], l = out.get(kk); if (!l) break;
             const e = l.pop(); if (!l.length) out.delete(kk); cur = e; if (cur[0] === parts[0] && cur[1] === parts[1]) break;
           }
           let A = 0; for (let q = 0; q < loop.length; q++) { const a = loop[q], b = loop[(q + 1) % loop.length]; A += a[0] * b[1] - b[0] * a[1]; }
@@ -783,7 +795,7 @@
         const sm = keep.map((q) => smooth(q[0], q[1])), res = sm.filter((q, t) => { const o = sm[(t + sm.length - 1) % sm.length]; return Math.hypot(q[0] - o[0], q[1] - o[1]) > 2e-4; });
         const c0 = cells[0], i0 = c0 % N, j0 = (c0 - i0) / N;
         const st = Math.max(1, Math.floor(cells.length / 12)), samp = []; for (let t = 0; t < cells.length; t += st) { const ci = cells[t] % N; samp.push(to3(cx(ci), cx((cells[t] - ci) / N))); }          // interior points of the region (grid cell centres)
-        stickers.push({ facet: fi, verts: res.map((q) => to3(q[0], q[1])), pt: to3(cx(i0), cx(j0)), samp: samp, sig: sig[c0] });
+        stickers.push({ facet: fi, verts: res.map((q) => to3(q[0], q[1])), pt: to3(cx(i0), cx(j0)), samp: samp, sig: names[sig[c0]] });
       });
     }
     facets.forEach((f, fi) => faceStickers(f, fi));
@@ -937,8 +949,8 @@
   const PENROSE_COLOURS = ['#d91e18', '#d91e18', '#1f4fd8', '#1f4fd8', '#ffd400', '#ffd400'];          // U R F D L B: the pairs U+R, F+D, L+B
   function penroseExtras(n) {
     return function (P) {
-      if (n === 3) cubeExtras(P);
-      const pairOf = [0, 0, 1, 1, 2, 2];          // the solved state: the two faces of a pair show one colour (the engine itself needs the identity, so the check is here)
+      if (n === 3) cubeExtras(P); else if (n === 2) cube2Extras(P);
+      const pairOf = P.twins = [0, 0, 1, 1, 2, 2];          // the solved state: the two faces of a pair show one colour (the engine itself needs the identity, so the check is here)
       P.isSolved = function (col) {
         for (let g = 0; g < 3; g++) for (let q = 0; q < 2; q++) { const f = g * 2 + q, l = P.facetStk[f]; for (let t = 0; t < l.length; t++) if (pairOf[col[l[t]]] !== g) return false; }
         return true;
@@ -1120,7 +1132,7 @@
       n = Math.floor(+n); if (!isFinite(n) || !(n >= 2 || n === 1)) return null;
       if (n === 3) return 'penrose';
       const key = 'x:cubepenrose:' + n;
-      if (!META[key]) META[key] = { key: key, spec: function () { return penroseSpec(n); }, extras: penroseExtras(n), scramble: n === 1 ? 1 : Math.min(250, 20 + 10 * (n - 3)), solver: 'history', view: { yaw: 0.55, pitch: 0.5 }, colours: PENROSE_COLOURS, topo: 'cubepenrose', size: n, trivial: n < 2 };
+      if (!META[key]) META[key] = { key: key, spec: function () { return penroseSpec(n); }, extras: penroseExtras(n), scramble: n === 1 ? 1 : Math.min(250, 20 + 10 * (n - 3)), solver: n === 2 ? 'table' : 'history', view: { yaw: 0.55, pitch: 0.5 }, colours: PENROSE_COLOURS, topo: 'cubepenrose', size: n, trivial: n < 2 };
       return key;
     }
     n = topo === 'square' ? +n : Math.floor(+n);

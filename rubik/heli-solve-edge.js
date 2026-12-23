@@ -1,7 +1,7 @@
 // Scramble-independent solver for the piece-engine cubes whose layers turn about edge axes (little chop, helicopter, clover, curvy) or about a tilted frame (fisher, windmill).
 // The state is read from the pieces alone (never from S.hist).  Model: every piece that carries a sticker sits in one of a few "poses" (a rotation of the cube group, found by closing
 // the turn rotations); a turn moves the pieces of its layer to the pose rotated by it.  So a turn is a permutation of the points (piece, pose), and a state is one point per piece.
-// Solving = Schreier-Sims chain over the pieces (base) with short coset words searched offline (heli-solve-edge-data.js, tools/ in the scratchpad of the session): for the next base piece
+// Solving = Schreier-Sims chain over the pieces (base) with short coset words searched offline (heli-solve-edge-data.js): for the next base piece
 // look up the word that carries its present point home without disturbing the earlier pieces, apply it, go on.  Jumbled states (ET shapes turned by 70.53 degrees...) are first
 // brought back onto the lattice by turning the jumbled layers back (searched on a copy of the state).
 (function () {
@@ -85,19 +85,17 @@
   function offPlanes(S, planes) { const out = []; S.ang.forEach((a, p) => { const d = Math.min(Math.abs(normAng(a)), Math.abs(normAng(a - PI))); if (d > 1e-3) out.push(p); }); return out; }
   function undoJumbles(S, model) {
     const off = offPlanes(S); if (!off.length) return [];
-    const onLattice = (C) => !!readPoints(model, C);
-    // the scramble turns the jumbled layers last, one after the other: undo them in some order, each back to its lattice angle (tried for every order, then with the other lattice angle)
-    const perms = (a) => a.length <= 1 ? [a] : a.reduce((acc, x, k) => acc.concat(perms(a.slice(0, k).concat(a.slice(k + 1))).map((r) => [x].concat(r))), []);
-    for (const ord of perms(off)) for (let mask = 0; mask < (1 << ord.length); mask++) {
-      const C = cloneState(S), seq = []; let ok = true;
-      for (let k = 0; k < ord.length && ok; k++) {
-        const p = ord[k], a = C.ang[p], d0 = normAng(-a), d1 = normAng(PI - a), dd = (mask >> k) & 1 ? d1 : d0, mv = { p: p, a: dd };
-        if (!HC.apply(C, mv)) ok = false; else seq.push(mv);
+    const onLattice = (C) => !!readPoints(model, C), t0 = Date.now(), lim = typeof document === 'undefined' ? Infinity : window.__phase && window.__phase.skip === S && window.__phase.err ? 3000 : 20000;
+    // the scramble turns the jumbled layers last, one after the other: undo them in some order, each back to its lattice angle or to the other one.  A turn that is blocked ends every order that begins alike.  In the page itself (not in a worker) the time is limited, to 3 s when phase-worker.js has already looked for a way back in vain
+    const rec = (C, rest, seq) => {
+      if (!rest.length) return onLattice(C) ? seq : null;
+      for (const p of rest) for (const to of [0, PI]) {
+        if (Date.now() - t0 > lim) return null; const D = cloneState(C), mv = { p: p, a: normAng(to - C.ang[p]) }; if (!HC.apply(D, mv)) continue;
+        const r = rec(D, rest.filter((q) => q !== p), seq.concat(mv)); if (r) return r;
       }
-      if (ok && onLattice(C)) return seq;
-    }
-    // a few lattice turns of the planes in between may be needed: breadth-first over jumble-free turns of free planes (half turns) on top
-    return null;
+      return null;
+    };
+    return rec(S, off, []);
   }
 
   // ---- planning: moves [{p, a}] with the signature of the state before each of them

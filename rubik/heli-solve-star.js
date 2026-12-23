@@ -26,15 +26,15 @@
   window.HSOLVERS.push({
     match: (shape, cfg) => !!SHAPES[shape] && cfg.planes.length > 0,
     next: (S, G) => {
-      if (HC.isSolved(S)) return null;
-      const key = S.cfg.shape + ':' + S.cfg.n; if (ST.key !== key) reset(key);
+      if (HC.isSolved(S)) { ST.failed = false; return null; }
+      const key = S.cfg.shape + ':' + S.cfg.n; if (ST.key !== key) reset(key); if (ST.game !== S) { ST.game = S; ST.failed = false; }          // (a state without an answer does not count for the next game)
       const i = find(S);
       if (i >= 0 && i < ST.plan.length) return Object.assign({ dur: ST.dur }, ST.plan[i]);
       if (ST.plan) { ST.plan = null; ST.sigs = null; }          // the state left the plan (or the plan ran out): plan again
       if (ST.failed) return undefined;
       if (!ST.pending) {
         const w = worker(); if (!w) return undefined;
-        ST.pending = true; ST.id++; w.postMessage({ cmd: 'solve', id: ST.id, shape: S.cfg.shape, n: S.cfg.n, state: state(S) });
+        ST.pending = true; ST.id++; w.postMessage({ cmd: 'solve', id: ST.id, shape: S.cfg.shape, n: S.cfg.n, state: state(S), tried: !!(window.__phase && window.__phase.skip === S && window.__phase.err) });
       }
       return 'wait';
     },

@@ -97,6 +97,8 @@
   }
   // Extra solvers that know nothing of the scramble: window.HSOLVERS = [{ match(shape, cfg) -> bool, next(S, G) -> {p, a} | 'wait' | null (solved) | undefined (not handled), plan(S) -> [{p, a}...] | null }]; a move they return is applied as it is (the history is not unwound)
   function extSolver() { return (window.HSOLVERS || []).find((s) => { try { return s.match(SH, G.S.cfg); } catch (e) { return false; } }); }
+  // the solver looks at the scrambled puzzle while the player does, so that F3 and F4 begin at once: only before the first turn, and only a solver that works in a Web Worker (`ahead` in its entry)
+  function askAhead(dt) { if (G.askT === null || G.moves || G.cheated || (G.askT -= dt) > 0) return; const X = extSolver(); G.askT = 0.2; if (HC.isSolved(G.S)) return; G.ahead = true; const r = X && X.ahead && X.next(G.S, G); G.ahead = false; if (r !== 'wait') G.askT = null; }
   function nextSolveMove() { const X = extSolver(); if (X) { const r = X.next(G.S, G); if (r === 'wait') return r; if (r) { if (G.planWant) { G.planWant = false; showPlan(); } return Object.assign({ ext: true }, r); } if (r === null) return null; } const h = G.S.hist; return h.length ? HC.inverse(h[h.length - 1]) : null; }
   function desc(mv) { return '#' + (mv.p + 1) + ' ' + (Math.abs(Math.abs(mv.a) - Math.PI) < 1e-6 ? '180°' : (mv.a > 0 ? '+' : '-') + Math.abs(Math.round(mv.a / DEG * 100) / 100) + '°'); }
   function checkSolved() {
@@ -122,12 +124,13 @@
         if (G.hint) { G.hint.t += dt; if (G.hint.t >= 0.7) { const h = G.hint; G.hint = null; G.cheated = true; if (h.mv.ext) startMove(h.mv, 'hint', 0.35); else if (G.S.hist.length) { startMove(h.mv, 'hint', 0.35); G.S.hist.pop(); G.S.hist.pop(); } } }
         else if (!G.auto && G.hintWait) askHint();
         else if (G.auto) { const nm = nextSolveMove(); if (!nm) { setAuto(false); checkSolved(); } else if (nm !== 'wait') { G.cheated = true; if (!G.planShown) { G.planShown = true; showPlan(); } if (!G.autoTotal) { let pl = null; try { const X = extSolver(); pl = X && X.plan ? X.plan(G.S) : null; } catch (e) {} G.autoTotal = pl ? pl.length : G.S.hist.length + 1; } const pc = window.RBNotation.pace(G.autoTotal, dt, nm.dur || 0.25); startMove(nm, 'auto', pc.dur); if (!nm.ext) { G.S.hist.pop(); G.S.hist.pop(); for (let b = 0; b < pc.burst; b++) { const n2 = nextSolveMove(); if (!n2 || n2 === 'wait') break; startMove(n2, 'auto', 0.001, ''); if (!n2.ext) { G.S.hist.pop(); G.S.hist.pop(); } } } else for (let b = 0; b < Math.max(nm.burst || 0, pc.burst); b++) { const n2 = nextSolveMove(); if (!n2 || n2 === 'wait') break; startMove(n2, 'auto', 0.001, ''); } } }
+        else askAhead(dt);
       }
     }
   }
   function newGame(opt) {
     opt = opt || {};
-    G.S = HC.create(NX, SH); NB = makeNB(G.S); NT.enable(!!NB, NB && NB.example); NT.clear(); G.done = []; G.redo = []; G.moves = 0; G.time = 0; G.started = false; G.vis = null; V.piece = null; G.queue = []; G.hint = null; G.hintWait = false; G.cheated = false; G.newRec = false; setAuto(false);
+    G.S = HC.create(NX, SH); NB = makeNB(G.S); NT.enable(!!NB, NB && NB.example); NT.clear(); G.done = []; G.redo = []; G.moves = 0; G.time = 0; G.started = false; G.vis = null; V.piece = null; G.queue = []; G.hint = null; G.hintWait = false; G.cheated = false; G.newRec = false; G.askT = 0.3; setAuto(false);
     if (ISCUB ? !G.S.cfg.planes.length : NN < 2) { G.mode = 'solved'; return; }                    // n = 1: nothing is cut, the cube is solved at once
     const cnt = SPN && { starft: 1, starct: 1, skewbult: 1, qjdodeca: 1 }[SH] ? Math.min(140, { starft: 50, starct: 45, skewbult: 30, qjdodeca: 40 }[SH] + 15 * (NN - 2) + Math.floor(rnd() * 6)) : ISCUB ? Math.min(90, 12 + 3 * (ABC[0] + ABC[1] + ABC[2]) + Math.floor(rnd() * 6)) : Math.min(90, 22 + 7 * (NN - 3 < 0 ? 0 : NN - 3) + Math.floor(rnd() * 6));
     if (!G.autoScr) { G.mode = 'play'; return; }          // no automatic scramble: the player scrambles it; a solved state does not count before the first move
@@ -424,4 +427,5 @@
   let last = 0;
   function frame(now) { requestAnimationFrame(frame); if (!last) last = now; const dt = Math.min(0.1, (now - last) / 1000); last = now; update(dt); draw(); }
   layout(); newGame(); requestAnimationFrame(frame);
+  setTimeout(function () { const X = extSolver(); if (X && X.warm) X.warm(G.S.cfg); }, 200);          // the solver makes its tables while the player looks at the puzzle
 })();

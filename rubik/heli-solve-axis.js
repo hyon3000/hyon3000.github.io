@@ -143,6 +143,10 @@
   }
   window.HSOLVERS.push({
     match: (shape, cfg) => shape === 'cubeaxis' && cfg.n >= 4,
+    ahead: true, warm: (cfg) => {          // the tables of the group solver take long (n = 4: half a minute): they are begun when the puzzle opens, by asking for the solved cube
+      if (cfg.n > 7) return; const S = H.create(cfg.n, 'cubeaxis'), ax = describe(S), st = ax.error ? null : stateOf(S, ax); if (!st) return; G.wInit();
+      if (!G.W.failed) G.ask({ cmd: 'grp', key: ax.key, desc: ax.desc, st: Array.from(st), opts: { maxSlots: 12000, ms: 120000 } }, () => {});
+    },
     next: next,
     plan: (S) => { const i = PL.plan ? PL.sigs.indexOf(sigOf(S)) : -1; return i >= 0 ? PL.plan.slice(i) : null; },
   });

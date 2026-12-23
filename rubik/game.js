@@ -44,10 +44,9 @@
     NB = window.RBNotation.discreteBox(G.P) || window.RBNotation.discreteGeo(G.P, key); NT.enable(!!NB, NB && NB.example); NT.clear();
     lsSet('rubik_theme', key);
     document.title = nameOf(key);
-    if (G.P.meta.solver === 'reduce4') reduce4Init();
-    if (G.P.meta.solver === 'kociemba') cubeInit();          // the ordinary cube and every puzzle that uses its solver (penrose)
-    if (key === 'tetra' || key === 'cube2') setTimeout(function () { try { G.P.initSolver(); } catch (e) {} }, 30);
+    if (G.P.meta.solver === 'table') setTimeout(function () { try { G.P.initSolver(); } catch (e) {} }, 30);
     newGame();
+    const X = extSolver(); if (X && X.warm) setTimeout(function () { if (G.key === key) X.warm(key, G.P); }, 200);          // the solver makes its tables while the player looks at the puzzle
   }
 
   // ------------------------------------------------------------------ moves
@@ -90,9 +89,9 @@
   function newGame(o) {
     o = o || {};
     const P = G.P;
-    setAuto(false); G.queue = []; G.anim = null; S.live = null; G.done = []; G.redo = []; G.hint = null; CS.plan = null; R4.plan = null;
+    setAuto(false); G.queue = []; G.anim = null; S.live = null; G.done = []; G.redo = []; G.hint = null;
     NT.clear();
-    G.col = P.solvedCol.slice(); G.hist = []; G.moves = 0; G.time = 0; G.started = false; G.cheated = false; G.newRec = false; G.applied = 0;
+    G.col = P.solvedCol.slice(); G.hist = []; G.moves = 0; G.time = 0; G.started = false; G.cheated = false; G.newRec = false; G.applied = 0; G.askT = 0.3;
     if (P.meta.trivial) { G.mode = 'solved'; return true; }          // easter egg (size 1): nothing to scramble, solved at once
     if (!G.autoScr) { G.mode = 'play'; return true; }          // no automatic scramble: the player scrambles it; a solved state does not count before the first move
     const seq = genScramble(o.n || P.meta.scramble);
@@ -144,14 +143,19 @@
   window.runNotation = runNotation;
   window.__nb = function () { return NB; };
   // the whole solution from the present position as moves [{b,d}]; null when it cannot be known beforehand
-  // Extra solvers that know nothing of the scramble: window.RBSOLVERS = [{ match(key, P) -> bool, next(G, P) -> {b,d} | 'wait' | null (solved) | undefined (not handled, fall back), plan(G, P) -> [{b,d}...] | null }]
+  // Extra solvers that know nothing of the scramble: window.RBSOLVERS = [{ match(key, P) -> bool, next(G, P) -> {b,d} | 'wait' | null (solved) | undefined (not handled, fall back), plan(G, P) -> [{b,d}...] | null, state(G)? }]
   function extSolver() { return (window.RBSOLVERS || []).find((s) => { try { return s.match(G.key, G.P); } catch (e) { return false; } }); }
+  function waiting() { const X = extSolver(); return X && X.state ? X.state(G) : null; }          // for the message: 'prep' = the tables are being made, 'wait' = it is thinking, null = the next move is known
+  // The solver looks at the scrambled puzzle while the player does, so that F3 and F4 begin at once: only before the first turn, and only a solver that works in a Web Worker (`ahead` in its entry)
+  function askAhead(dt) {
+    if (G.askT === null || G.moves || G.cheated || (G.askT -= dt) > 0) return; const X = extSolver(), P = G.P; G.askT = 0.2; if (P.isSolved(G.col)) return;
+    G.ahead = true; const r = X && X.ahead && X.next(G, P); G.ahead = false; if (r !== 'wait') G.askT = null;          // (the tables are not ready yet: again in a moment)
+  }
   function planMoves() {
     const P = G.P, kind = P.meta.solver, out = [];
     const X = extSolver(); if (X && X.plan) { const r = X.plan(G, P); if (r) return r; }
-    if (kind === 'reduce4') { if (R4.plan) { const i = R4.sigs.indexOf(sigOf(G.col)); if (i >= 0) return R4.plan.slice(i); } return null; }
-    if (kind === 'kociemba' && CS.plan) { const i = CS.sigs.indexOf(sigOf(G.col)); if (i >= 0) return CS.plan.slice(i); }
-    else if (kind === 'table') { let c = G.col.slice(); const T = P.initSolver(); for (let k = 0; k < 60 && !P.isSolved(c); k++) { const r = T.next(c); if (!r) return null; out.push(r); c = P.apply(c, P.moveOf(r.b, r.d)); } return out; }
+    if (kind === 'reduce4') return null;
+    if (kind === 'table') { let c = G.col.slice(); const T = P.initSolver(); for (let k = 0; k < 60 && !P.isSolved(c); k++) { const r = T.next(c); if (!r) return null; out.push(r); c = P.apply(c, P.moveOf(r.b, r.d)); } return out; }
     else if (kind !== 'kociemba') { for (let i = G.hist.length - 1; i >= 0; i--) out.push({ b: G.hist[i].b, d: G.hist[i].k > 0 ? -1 : 1 }); return out; }
     return null;
   }
@@ -166,98 +170,27 @@
   }
 
   // ------------------------------------------------------------------ solvers
-  // cube: Kociemba two-phase (vendor/cubejs) in a Web Worker; tables are built lazily in the worker, the page never freezes
-  const CS = { worker: null, ready: false, failed: false, pending: false, plan: null, sigs: null, initMs: 0, t0: 0, main: false, id: 0, reqCol: null };
-  function cubeInit() {
-    if (CS.worker || CS.failed || CS.main) return;
-    CS.t0 = performance.now();
-    if (new URLSearchParams(location.search).get('noworker')) { cubeMainThread(); return; }
-    try {
-      CS.worker = new Worker('vendor/cubejs/worker.js');
-      CS.worker.onmessage = function (ev) {
-        const m = ev.data;
-        if (m.cmd === 'init') { CS.ready = true; CS.initMs = Math.round(performance.now() - CS.t0); }
-        else if (m.cmd === 'solve' && m.id === CS.id) { CS.pending = false; if (m.error || typeof m.algorithm !== 'string') { CS.failed = true; return; } planFrom(m.algorithm, m.ms); }
-      };
-      CS.worker.onerror = function () { CS.worker = null; cubeMainThread(); };
-      CS.worker.postMessage({ cmd: 'init' });
-    } catch (e) { CS.worker = null; cubeMainThread(); }
+  // cube (and pandora, penrose: the same turns): cube3-worker.js, page side phase-page.js.  When there are no Web Workers it gives up, and this last entry of the list does the same on this thread
+  const CS = { on: false, ready: false, failed: false, busy: false, plan: null, sigs: null };
+  function cubeHere() {          // the tables, about half a second
+    if (CS.on) return; CS.on = true; const s = document.createElement('script'), no = () => { CS.failed = true; }; s.src = 'cube3-core.js'; s.onerror = no;
+    s.onload = () => setTimeout(() => { try { window.RBC3.init({ slices: true }); CS.ready = true; } catch (e) { no(); } }, 80); document.head.appendChild(s);
   }
-  function cubeMainThread() {            // fallback when workers are unavailable (e.g. file:// in some browsers): builds the tables on the main thread
-    if (CS.main) return; CS.main = true; CS.ready = false;
-    let n = 0;
-    ['vendor/cubejs/cube.js', 'vendor/cubejs/solve.js'].forEach(function (src) {
-      const s = document.createElement('script'); s.src = src;
-      s.onload = function () { if (++n === 2) setTimeout(function () { try { window.Cube.initSolver(); CS.ready = true; CS.initMs = Math.round(performance.now() - CS.t0); } catch (e) { CS.failed = true; } }, 80); };
-      s.onerror = function () { CS.failed = true; };
-      document.head.appendChild(s);
-    });
+  function cubePlan(P, col) {          // a colouring met twice is a loop: it is cut out (the page finds its place in the plan by the colouring)
+    const r = window.RBC3.best([{ s: P.facelets(col), g: 0 }], Object.assign({ ms: 200 }, window.RBC3.optsOf(P))), plan = [], sigs = []; if (!r) return false; let c = col;
+    window.RBC3.steps(r.moves).forEach((q) => { const sg = sigOf(c), k = sigs.indexOf(sg); if (k >= 0) plan.length = sigs.length = k; sigs.push(sg); plan.push({ b: q[0], d: q[1] }); c = P.apply(c, P.moveOf(q[0], q[1])); });
+    CS.plan = plan; CS.sigs = sigs; return P.isSolved(c);
   }
-  function planFrom(alg, ms) {
-    const P = G.P; CS.lastMs = ms;
-    const moves = P.parseAlg(alg), sigs = []; let c = CS.reqCol;
-    moves.forEach((m) => { sigs.push(sigOf(c)); c = P.apply(c, P.moveOf(m.b, m.d)); });
-    if (!P.isSolved(c)) orientFix(P, c).forEach((m) => { sigs.push(sigOf(c)); moves.push(m); c = P.apply(c, P.moveOf(m.b, m.d)); });
-    CS.plan = moves; CS.sigs = sigs; CS.planAlg = alg;
-  }
-  // The two-phase solver leaves the centres where they are; when the middle layers were turned the solved cube may stand in another orientation than the puzzle calls solved
-  // (penrose, pandora): turn the whole cube (every layer of one axis together) until it is solved, shortest first
-  function orientFix(P, c0) {
-    const acts = []; P.lines.forEach((ln, li) => { const bs = P.bands.filter((b) => b.line === li).map((b) => b.idx); [1, -1].forEach((d) => acts.push(bs.map((b) => ({ b: b, d: d })))); });
-    const seen = new Set([sigOf(c0)]); let layer = [{ c: c0, path: [] }];
-    for (let depth = 0; depth < 5 && layer.length; depth++) {
-      const next = [];
-      for (const st of layer) for (const a of acts) {
-        let c = st.c; a.forEach((m) => { c = P.apply(c, P.moveOf(m.b, m.d)); });
-        const sg = sigOf(c); if (seen.has(sg)) continue; seen.add(sg);
-        const path = st.path.concat(a); if (P.isSolved(c)) return path;
-        next.push({ c: c, path: path });
-      }
-      layer = next;
-    }
-    return [];
-  }
-  function cubeNext() {
-    const P = G.P, sig = sigOf(G.col);
-    if (CS.plan) { const i = CS.sigs.indexOf(sig); if (i >= 0) return CS.plan[i]; }
-    if (CS.failed) return undefined;
-    if (!CS.ready) return 'wait';
-    if (!CS.pending) {
-      const fl = P.faceletString(G.col); if (!fl) { CS.failed = true; return undefined; }
-      CS.pending = true; CS.reqCol = G.col.slice(); CS.id++;
-      if (CS.main) {
-        setTimeout(function () { try { const t = performance.now(); const alg = window.Cube.fromString(fl).solve(); CS.pending = false; planFrom(alg, Math.round(performance.now() - t)); } catch (e) { CS.pending = false; CS.failed = true; } }, 20);
-      } else CS.worker.postMessage({ cmd: 'solve', id: CS.id, facelets: fl });
-    }
-    return 'wait';
-  }
-  // cube4: reduction solver (solver4.js) in a Web Worker; it knows nothing about the scramble, the whole plan comes back at once
-  const R4 = { worker: null, ready: false, failed: false, pending: false, plan: null, sigs: null, id: 0, reqCol: null };
-  function reduce4Init() {
-    if (R4.worker || R4.failed) return;
-    try {
-      R4.worker = new Worker('solver4-worker.js');
-      R4.worker.onmessage = function (ev) {
-        const m = ev.data;
-        if (m.cmd === 'init') R4.ready = true;
-        else if (m.cmd === 'solve' && m.id === R4.id) {
-          R4.pending = false; if (m.error || !m.plan) { R4.failed = true; return; }
-          const P = G.P, moves = m.plan.map((q) => ({ b: q[0], d: q[1] })), sigs = []; let c = R4.reqCol;
-          moves.forEach((q) => { sigs.push(sigOf(c)); c = P.apply(c, P.moveOf(q.b, q.d)); });
-          R4.plan = moves; R4.sigs = sigs;
-        }
-      };
-      R4.worker.onerror = function () { R4.failed = true; R4.worker = null; };
-      R4.worker.postMessage({ cmd: 'init' });
-    } catch (e) { R4.failed = true; R4.worker = null; }
-  }
-  function reduce4Next() {
-    if (R4.plan) { const i = R4.sigs.indexOf(sigOf(G.col)); if (i >= 0) return R4.plan[i]; }
-    if (R4.failed) return undefined;
-    if (!R4.ready) return 'wait';
-    if (!R4.pending) { R4.pending = true; R4.reqCol = G.col.slice(); R4.id++; R4.worker.postMessage({ cmd: 'solve', id: R4.id, col: Array.from(G.col) }); }
-    return 'wait';
-  }
+  const cubeAt = (G) => (CS.plan ? CS.sigs.indexOf(sigOf(G.col)) : -1);
+  (window.RBSOLVERS = window.RBSOLVERS || []).push({
+    match: (key, P) => P.meta.solver === 'kociemba' && !CS.failed, warm: cubeHere,
+    next: (G, P) => {
+      const i = cubeAt(G); if (i >= 0) return CS.plan[i]; cubeHere();
+      if (CS.ready && !CS.busy) { CS.busy = true; const col = G.col.slice(); setTimeout(() => { CS.busy = false; try { if (!cubePlan(P, col)) CS.failed = true; } catch (e) { CS.failed = true; } }, 20); } return 'wait';
+    },
+    plan: (G) => { const i = cubeAt(G); return i >= 0 ? CS.plan.slice(i) : null; },
+    state: (G) => (cubeAt(G) >= 0 ? null : CS.ready ? 'wait' : 'prep'),
+  });
   // next move toward the solution: {b,d} | 'wait' | null (solved)
   function nextSolveMove() {
     const P = G.P;
@@ -265,8 +198,6 @@
     const X = extSolver(); if (X) { const r = X.next(G, P); if (r !== undefined) return r; }          // a solver registered in window.RBSOLVERS (see the comment above extSolver)
     const kind = P.meta.solver;
     if (kind === 'table') { const r = P.initSolver().next(G.col); if (r) return r; if (r === null) return null; }
-    else if (kind === 'kociemba') { const r = cubeNext(); if (r !== undefined) return r; }
-    else if (kind === 'reduce4') { const r = reduce4Next(); if (r !== undefined) return r; }
     if (G.hist.length) { const e = G.hist[G.hist.length - 1]; return { b: e.b, d: e.k > 0 ? -1 : 1 }; }    // replay the moves backwards
     return null;
   }
@@ -303,7 +234,7 @@
             if (pc.instant) { applyNow(nm.b, nm.d, 'auto'); for (let k = 0; k < pc.burst && G.mode === 'play'; k++) { const n2 = nextSolveMove(); if (!n2 || n2 === 'wait') break; applyNow(n2.b, n2.d, 'auto'); } }
             else enqueue(nm.b, nm.d, 'auto', pc.dur);
           }
-        }
+        } else askAhead(dt);
       }
     }
   }
@@ -432,7 +363,7 @@
     { const can = G.mode === 'play' && !busy() && !G.hint; S.ubtn = window.RBNotation.undoBtns(ctx, S.dpr, can && G.done.length > 0, can && G.redo.length > 0); }
     let msg = '';
     if (G.mode === 'scramble') msg = T.scr;
-    else if (G.hint && G.hint.phase === 'wait' || G.auto && G.P.meta.solver === 'kociemba' && !CS.plan || G.auto && G.P.meta.solver === 'reduce4' && !R4.failed && !(R4.plan && R4.sigs.indexOf(sigOf(G.col)) >= 0)) msg = (G.P.meta.solver === 'kociemba' && !CS.ready && !CS.failed || G.P.meta.solver === 'reduce4' && !R4.ready && !R4.failed) ? T.prep : T.wait;
+    else if (G.hint && G.hint.phase === 'wait' || G.auto && waiting()) msg = waiting() === 'prep' ? T.prep : T.wait;
     if (msg) txt(msg, cw / 2, ch * 0.88, fs, '#ffd866');
     if (G.mode !== 'solved') { txt(T.hint, cw / 2, hy, fs * 0.8, '#7f8aa3'); txt(T.keys, cw / 2, hy + fs * 1.15, fs * 0.8, '#68738b'); }
     if (G.mode === 'solved') {
