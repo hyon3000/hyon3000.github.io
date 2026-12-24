@@ -10,6 +10,9 @@
   const S = { mode: 'start', level: 1, score: 0, started: false, clock: 0, best: 0, bricks: [], rows: ROWS, items: [], mul: 1, hideT: 0, ghostT: 0, powerT: 0, timeT: 0, timeMul: 1, fakes: [], cleared: 0, pending: 0, rowMsg: '', rowMsgT: 0, ball: null, px: FW / 2, pw: 18, ph: 2.4, py: FH - 9, held: { l: 0, r: 0 }, speed: 70,
     about: 0, auto: false, autoT: 0, cw: 0, ch: 0, sc: 1, fx: 0, fy: 0, tex: null, bg: null, flash: 0, msg: '', msgT: 0, pointerX: null, paused: false, hold: false };
   try { S.best = parseInt(localStorage.getItem('breakout2d_best'), 10) || 0; } catch (e) {}
+  function keepBest() { if (S.score > S.best) { S.best = S.score; try { localStorage.setItem('breakout2d_best', String(S.best)); } catch (e) {} } }
+  // a game that does not end by itself (page closed or hidden, other theme, New Game in the middle) keeps its record too
+  window.addEventListener('pagehide', keepBest); document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') keepBest(); });
 
   function resize() {
     const dpr = window.devicePixelRatio || 1;
@@ -58,7 +61,7 @@
     }
   }
   function resetBall() { S.ball = { x: S.px, y: S.py - 1.6, vx: 0, vy: 0, r: 1.6, stuck: true }; }
-  function newGame() { S.auto = false; S.pointerX = null; S.score = 0; S.started = false; S.paused = false; S.msgT = 0; S.rowMsgT = 0; S.flash = 0; S.px = FW / 2; S.mode = 'play'; S.nextRow = null; buildLevel(); }
+  function newGame() { keepBest(); S.auto = false; S.pointerX = null; S.score = 0; S.started = false; S.paused = false; S.msgT = 0; S.rowMsgT = 0; S.flash = 0; S.px = FW / 2; S.mode = 'play'; S.nextRow = null; buildLevel(); }
   function launch() {
     if (S.mode !== 'play' || S.hold || !S.ball.stuck) return;
     if (!S.started) { S.started = true; S.score = 0; S.cleared = 0; S.clock = 0; }         // the score starts from 0 when the ball is shot for the first time
@@ -161,7 +164,7 @@
         if (rowEmpty(best.r)) {                                           // points are given for every completely cleared row
           const pts = 100; S.score += pts; S.rowMsg = 'ROW +' + pts; S.rowMsgT = 1.1; S.cleared++;
           if (S.cleared % 3 === 0) { S.level++; S.msg = 'LEVEL ' + S.level; S.msgT = 1.4; setSpeed(); }
-          if (S.score > S.best) { S.best = S.score; try { localStorage.setItem('breakout2d_best', String(S.best)); } catch (e) {} }
+          keepBest();
         }
       }
     }
@@ -171,7 +174,7 @@
     if (b.y - b.r > FH) {
       // one ball = one game: when it falls the game is over and the score is final
       S.flash = 0.4; S.items = []; S.mul = 1; S.hideT = 0; S.ghostT = 0; S.powerT = 0; S.timeT = 0; S.fakes = []; applyPw();
-      if (S.score > S.best) { S.best = S.score; try { localStorage.setItem('breakout2d_best', String(S.best)); } catch (e) {} }
+      keepBest();
       S.mode = 'over';
     }
   }

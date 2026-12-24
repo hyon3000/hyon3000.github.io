@@ -8,6 +8,9 @@
   var cv = document.getElementById('cv'), ctx = cv.getContext('2d'), S = 1, dpr = window.devicePixelRatio || 1;
   var s = SH.newState((Math.random() * 1e9) | 0), keys = {}, ptr = null, autoOn = false, paused = false, soundOn = true, hintT = 0;
   var hi = 0; try { hi = +localStorage.getItem('shooter3d_hi') || 0; } catch (e) {}
+  function keepBest() { if (s.score > hi) { hi = s.score; try { localStorage.setItem('shooter3d_hi', String(hi)); } catch (e) {} } }
+  // a game that does not end by itself (page closed or hidden, other theme, New Game in the middle) keeps its record too
+  window.addEventListener('pagehide', keepBest); document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') keepBest(); });
   var stars = []; for (var i = 0; i < 90; i++) stars.push({ x: (Math.random() - 0.5) * 700, y: (Math.random() - 0.5) * 500, z: Math.random() * 360, c: 120 + (Math.random() * 120 | 0) });
 
   /* ---------- sound ---------- */
@@ -118,7 +121,7 @@
     if (autoOn && s.phase === 'over' && s.ph > 150) newGame();
     if (hintT > 0) hintT--;
     for (var i = 0; i < stars.length; i++) { stars[i].z -= 3; if (stars[i].z < -50) { stars[i].z = 360; stars[i].x = (Math.random() - 0.5) * 700; stars[i].y = (Math.random() - 0.5) * 500; } }
-    if (ph0 !== 'over' && s.phase === 'over') { if (s.score > hi) { hi = s.score; try { localStorage.setItem('shooter3d_hi', String(hi)); } catch (e) {} } }
+    if (ph0 !== 'over' && s.phase === 'over') keepBest();
   }
   var last = 0, acc = 0;
   function frame(now) {
@@ -131,7 +134,7 @@
   window.addEventListener('resize', layout); layout();
 
   /* ---------- input ---------- */
-  function newGame() { SH.startGame(s); paused = false; hintT = 0; }
+  function newGame() { keepBest(); SH.startGame(s); paused = false; hintT = 0; }
   function startIfIdle() { if (s.phase === 'title' || (s.phase === 'over' && s.ph > 60)) { newGame(); return true; } return false; }
   window.addEventListener('keydown', function (e) {
     if (e.ctrlKey || e.altKey || e.metaKey) return;      // browser shortcuts (Ctrl+P, Ctrl+arrow ...) are not game keys

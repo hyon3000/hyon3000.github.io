@@ -25,6 +25,9 @@
 
   var origOver = Runner.prototype.gameOver;
   Runner.prototype.gameOver = function () { origOver.apply(this, arguments); if (this.highestScore > loadBest()) saveBest(this.highestScore); };
+  // the page goes away in the middle of a run (closed, hidden): the distance so far counts for the record (a crashed run is already counted, and must not come back after 'clear best score')
+  function keepBest() { var r = runner(), d = r && !r.crashed ? Math.ceil(r.distanceRan) : 0; if (d > loadBest()) saveBest(d); }
+  window.addEventListener('pagehide', keepBest); document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') keepBest(); });
   // the Runner is created on DOMContentLoaded, after jQuery's ready callbacks, and its meter only after the sprite loads: restore the saved best in init()
   var origInit = Runner.prototype.init;
   Runner.prototype.init = function () { origInit.apply(this, arguments); var b = loadBest(); if (b) { this.highestScore = b; this.distanceMeter.setHighScore(b); } };

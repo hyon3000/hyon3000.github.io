@@ -348,9 +348,11 @@ function loseLife() {
 }
 // Update and persist the best score.
 function finishRun() { var s = G.base + (G.st ? G.st.score : 0); if (s > G.best) { G.best = s; saveBest(); } }
+// The run stops in the middle (page closed or hidden, New Game): the points so far count for the best score. (After a game over the last level is already in G.base; in a bonus room the level's own points wait in G.main.)
+function keepBest() { var s = G.base + (G.st && G.mode !== 'over' ? G.st.score : 0) + (G.main && G.mode !== 'over' ? G.main.st.score : 0); if (s > G.best) { G.best = s; saveBest(); } }
 // Pause / resume play.
 function togglePause() { if (G.mode === 'play') { G.mode = 'pause'; say(TT('일시정지 (P)', 'Paused (P)'), 9999); } else if (G.mode === 'pause') { G.mode = 'play'; G.msgT = 0; } }
-window.newGame = function () { if (G.auto) { G.auto = false; reportAuto(); } startGame(true); return true; };   // the player's New Game ends auto play (its own restarts call startGame)
+window.newGame = function () { keepBest(); if (G.auto) { G.auto = false; reportAuto(); } startGame(true); return true; };   // the player's New Game ends auto play (its own restarts call startGame)
 // Public hooks used by the shell UI and tests: auto play, hint, sound, new game, direct level jump.
 window.toggleAuto = function () {
   G.auto = !G.auto; setAuto(0); aiReset(); reportAuto();
@@ -368,7 +370,8 @@ window.giveHint = function () {
 window.toggleSound = function () { G.snd = !G.snd; try { localStorage.setItem(SND_KEY, G.snd ? '1' : '0'); } catch (e) {} reportSound(); if (G.snd) sfx('coin'); return G.snd; };
 window.isSound = function () { return G.snd; };
 window.__pfGo = function (n) { startGame(true); var so = PF.stageOf(n), si = so.index; if (so.depth > 0) G.wid = so.depth * 3; G.prog.done[G.wid] = {}; for (var q = 0; q < Math.min(si, so.S - 1); q++) G.prog.done[G.wid][q] = 1; setWorld(G.wid); G.sel = Math.min(si, so.S - 1); enterLevel(G.sel, true); };
-window.addEventListener('pagehide', saveProg); window.addEventListener('beforeunload', saveProg); document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') saveProg(); });
+window.addEventListener('pagehide', leaving); window.addEventListener('beforeunload', leaving); document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') leaving(); });
+function leaving() { keepBest(); saveProg(); }
 reportSound(); try { if (window.parent !== window && window.parent.setPadMark) window.parent.setPadMark(padOn); } catch (e) {}
 
 // Event feedback helpers: floating score text and particles.

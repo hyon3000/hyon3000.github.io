@@ -140,6 +140,7 @@
       G.g = g; G.off.fill(0); G.phase = 'shuffle'; G.t = 0; G.T = 0.6; G.msg = KO ? '움직일 곳이 없어 섞습니다' : 'NO MOVES - SHUFFLE'; G.msgT = 1.6; G.shuffles = (G.shuffles || 0) + 1;
     };
     G.newGame = function () {
+      G.saveBest();      // (New Game while the gems of the last game still fall)
       G.score = 0; G.frac = 0; G.level = 1; G.moves = START_MOVES; G.target = G.tgt(1); G.nc = Math.max(G.minColors || 0, numColors(1)); G.mode = 'play'; G.phase = 'idle'; G.t = 0; G.chain = 0; G.maxChain = 0; G.plan = null;
       G.pops = []; G.msg = ''; G.msgT = 0; G.a = G.b = -1; G.autoT = 0; G.overT = 0; G.swaps = 0; G.pre = null; G.matched = null;
       G.g = G.randomBoard() || new Array(N).fill(0); G.off.fill(0); if (G.onNew) G.onNew();
@@ -244,6 +245,8 @@
     G.setAuto = function (v) { v = !!v; if (G.auto === v) return; G.auto = v; G.autoT = 0; G.notifyAuto(); };
     G.notifyAuto = function () { try { if (window.parent !== window) window.parent.postMessage({ swap: 'autoState', on: G.auto }, '*'); } catch (e) {} };
     G.install = function () {
+      // the page goes away while the gems still fall (closed or hidden, other theme): the points so far count for the record
+      window.addEventListener('pagehide', G.saveBest); document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') G.saveBest(); });
       window.newGame = function () { G.userNewGame(); };
       window.toggleAuto = function () {
         if (G.mode !== 'play') { G.newGame(); G.setAuto(true); return true; }

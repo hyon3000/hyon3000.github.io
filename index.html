@@ -1349,11 +1349,13 @@ const items = [
 
 
     // 실제 테마 변경 함수
-    function setTheme(theme) {
+    function setTheme(theme, opts) {
       const prevIs3D = is3DTheme();                 // ✅ 변경 전 상태 저장
   const prevDiff = currentDifficultyLevel ?? 3; // ✅ 현재 난이도도 저장
       const allowed = ['minesweeper', 'prato-xp', 'prato-2000', '3d'];
       if (!allowed.includes(theme)) theme = 'minesweeper';
+      // 이미 체크된 테마를 다시 고르면 하던 판을 그대로 둔다 (페이지를 열 때의 첫 호출은 항상 진행)
+      if (theme === window.currentTheme && !(opts && opts.skipExecute)) return;
 
       window.currentTheme = theme;
       document.body.classList.toggle('theme-3d', theme === '3d');

@@ -1482,6 +1482,10 @@ function overflowDie() {          // no room left after the full lines were clea
 }
 function gover() {
   state.oscore = state.score;
+  saveHighScore();
+  state.goverflg = 1;
+}
+function saveHighScore() {
   if (!window.__btOpp && !window.__battle) try {   // (battle mode records a cumulative score instead: battle.js)
     const raw = localStorage.getItem('polynomino_highscore');
     if (raw) {
@@ -1501,8 +1505,11 @@ function gover() {
       localStorage.setItem('polynomino_highscore', JSON.stringify({ s: ns, c: ns * 51231 % 134 + ns * 12241 % 142 + ns * 1411 % 131 + ns * 215 % 13 + ns * 2 }));
     }
   } catch (_) {}
-  state.goverflg = 1;
 }
+// the page goes away in the middle of a game (closed or hidden, other theme, items switched): the score so far counts for the record
+function keepHighScore() { if (state.score > 0) saveHighScore(); }
+window.addEventListener('pagehide', keepHighScore);
+if (document.addEventListener) document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') keepHighScore(); });
 
 function loadHighScore() {
   try {

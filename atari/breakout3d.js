@@ -10,6 +10,9 @@
   const S = { mode: 'start', level: 1, score: 0, started: false, clock: 0, best: 0, items: [], mul: 1, hideT: 0, ghostT: 0, powerT: 0, timeT: 0, timeMul: 1, fakes: [], cleared: 0, pending: 0, rowMsg: '', rowMsgT: 0, nextLayer: null, bricks: [], ball: null, px: N / 2, py: N / 2, speed: 8.5,
     yaw: -0.5, pitch: 0.52, about: 0, auto: false, autoT: 0, cw: 0, ch: 0, sc: 1, cx: 0, cy: 0, tex: null, bg: null, flash: 0, msg: '', msgT: 0, target: null, paused: false, hold: false, drag: null };
   try { S.best = parseInt(localStorage.getItem('breakout3d_best'), 10) || 0; } catch (e) {}
+  function keepBest() { if (S.score > S.best) { S.best = S.score; try { localStorage.setItem('breakout3d_best', String(S.best)); } catch (e) {} } }
+  // a game that does not end by itself (page closed or hidden, other theme, New Game in the middle) keeps its record too
+  window.addEventListener('pagehide', keepBest); document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') keepBest(); });
 
   function resize() {
     const dpr = window.devicePixelRatio || 1;
@@ -69,7 +72,7 @@
     }
   }
   function resetBall() { S.ball = { x: S.px, y: S.py, z: 0.4, vx: 0, vy: 0, vz: 0, r: 0.28, stuck: true }; }
-  function newGame() { S.auto = false; S.target = null; S.score = 0; S.started = false; S.paused = false; S.msgT = 0; S.rowMsgT = 0; S.flash = 0; S.px = S.py = N / 2; S.mode = 'play'; buildLevel(); }
+  function newGame() { keepBest(); S.auto = false; S.target = null; S.score = 0; S.started = false; S.paused = false; S.msgT = 0; S.rowMsgT = 0; S.flash = 0; S.px = S.py = N / 2; S.mode = 'play'; buildLevel(); }
   function launch() {
     if (S.mode !== 'play' || S.hold || !S.ball.stuck) return;
     if (!S.started) { S.started = true; S.score = 0; S.cleared = 0; S.clock = 0; }         // the score starts from 0 when the ball is shot for the first time
@@ -159,7 +162,7 @@
       } else if (b.z < -1.2) {
         // one ball = one game: when it falls the game is over and the score is final
         S.flash = 0.4; S.items = []; S.mul = 1; S.hideT = 0; S.ghostT = 0; S.powerT = 0; S.timeT = 0; S.fakes = [];
-        if (S.score > S.best) { S.best = S.score; try { localStorage.setItem('breakout3d_best', String(S.best)); } catch (e) {} }
+        keepBest();
         S.mode = 'over';
         return;
       }
@@ -190,7 +193,7 @@
         if (layerCount(z) === 0) {                                         // points are given for every completely cleared layer
           const pts = 100; S.score += pts; S.rowMsg = 'LAYER +' + pts; S.rowMsgT = 1.1; S.cleared++;
           if (S.cleared % 3 === 0) { S.level++; S.msg = 'LEVEL ' + S.level; S.msgT = 1.4; setSpeed(); }
-          if (S.score > S.best) { S.best = S.score; try { localStorage.setItem('breakout3d_best', String(S.best)); } catch (e) {} }
+          keepBest();
         }
       }
       const sp = Math.hypot(b.vx, b.vy, b.vz); b.vx *= S.speed / sp; b.vy *= S.speed / sp; b.vz *= S.speed / sp;
