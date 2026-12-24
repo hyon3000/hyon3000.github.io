@@ -8,7 +8,7 @@ let cur = null, job = 0;
 function init(m) {
   if (cur && cur.key === m.key) return cur; const t0 = performance.now(); let model = m.model;
   if (m.engine === 'h') {
-    if (!self.HSTAR) { try { importScripts('heli-solve-kern-wasm.js', 'heli-solve-kern.js'); } catch (e) { /* the JS bond test */ } importScripts('engine.js', 'puzzles.js', 'heli-core.js', 'heli-solve-star-core.js', 'heli-solve-ways.js'); }
+    if (!self.HSTAR) { try { importScripts('heli-solve-kern-wasm.js', 'heli-solve-kern.js'); } catch (e) { /* the JS bond test */ } importScripts('engine.js', 'puzzles.js', 'heli-core.js', 'heli-solve-star-core.js', 'heli-solve-ways.js', 'heli-solve-back.js'); }
     const cf = HELI.config(m.n, m.shape), b0 = cf.bond; cf.bond = false; try { model = HSTAR.permModel(HSTAR.buildModel(m.shape, m.n)); } finally { cf.bond = b0; }
   }
   const E = RBAN.engine(model); if (!E) throw new Error('annealing: ' + RBAN.why); cur = { key: m.key, m: m, model: model, E: E, ms: Math.round(performance.now() - t0) }; return cur;
@@ -21,8 +21,15 @@ function answer(c, m, ms, seed) {          // -> the fields of the answer, n = i
   let tries = 0; const far = (col) => (tries++ && performance.now() - t0 > 12000 ? null : c.E.solve(col, { ms: ms, seed: seed })), good = (r) => { if (r) c.last = { len: r.len, ms: Math.round(r.ms), first: Math.round(r.first) }; return r; }; c.last = null;
   if (m.col) { const r = good(one(m.col)); return { path: r && r.path, n: r ? r.len : Infinity }; }
   // the ways back from a jumbled shape often end in states that no turns can solve: those are left out before any search
-  const word = { ok: (md, pos) => can(pos), cost: /^cc/.test(c.m.shape) ? 25 : 0.4, orbits: () => c.orbs || (c.orbs = HWAYS.orbits(c.model.moves.map((x) => x.perm), c.model.col, null, can)), solve: (md, list) => { for (const e of list.map((x, i) => ({ i: i, x: x })).sort((a, b) => a.x.pre.length - b.x.pre.length).filter((e, i, l) => (l.good || 0) < 3 && HWAYS.check(c.m.shape, c.m.n, m.state, e.x.pre) && (l.good = (l.good || 0) + 1))) { const r = good((e.x.pre.length ? far : one)(colours(e.x.pos))); if (r) return { i: e.i, word: r.path }; } return null; } };
-  const res = HSTAR.solve(c.m.shape, c.m.n, m.state, { budget: { ms: 20000 }, extra: 0, word: word }); return { result: res, n: res && res.plan ? res.plan.filter((x, i) => !i || res.plan[i - 1].p !== x.p).length : Infinity };
+  const word = { ok: (md, pos) => can(pos), cost: /^cc/.test(c.m.shape) ? 25 : 0.4, orbits: () => c.orbs || (c.orbs = HWAYS.orbits(c.model.moves.map((x) => x.perm), c.model.col, null, can, c.model.piece)), solve: (md, list) => {
+    // the shortest ways that the engine accepts.  Clover and curvy cubes: the plans behind equally short ways differ a lot, so there is a short search behind each of seven ways, and the way with the shortest plan gets the rest of the time
+    const cc = /^cc/.test(c.m.shape), l = list.map((x, i) => ({ i: i, x: x })).sort((a, b) => a.x.pre.length - b.x.pre.length).filter((e, i, l) => (l.good || 0) < (cc ? 7 : 3) && HWAYS.check(c.m.shape, c.m.n, m.state, e.x.pre) && (l.good = (l.good || 0) + 1));
+    if (cc && l.length > 1 && l[0].x.pre.length) {
+      let b = null; for (const e of l) { e.r = c.E.solve(colours(e.x.pos), { ms: 0.09 * ms, seed: seed }); if (e.r && (!b || e.x.pre.length + e.r.len < b.x.pre.length + b.r.len)) b = e; }
+      if (b) { const r = c.E.solve(colours(b.x.pos), { ms: 0.4 * ms, seed: seed + 1 }); return { i: b.i, word: good(r && r.len < b.r.len ? r : b.r).path }; }
+    }
+    for (const e of l.slice(0, 3)) { const r = good((e.x.pre.length ? far : one)(colours(e.x.pos))); if (r) return { i: e.i, word: r.path }; } return null; } };
+  const res = HSTAR.solve(c.m.shape, c.m.n, m.state, { hist: m.hist, busy: () => postMessage({ cmd: 'busy', key: m.key }), ways: 40, budget: { ms: 20000 }, extra: 0, word: word }); if (res && res.how) c.last = Object.assign({}, c.last, { how: res.how, k: res.k, pre: res.pre }); return { result: res, n: res && res.plan ? res.plan.filter((x, i) => !i || res.plan[i - 1].p !== x.p).length : Infinity };
 }
 // the second search, in portions, so that a new message is not kept waiting
 function better(m, me, n) {

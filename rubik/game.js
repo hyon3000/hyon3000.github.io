@@ -91,7 +91,7 @@
     const P = G.P;
     setAuto(false); G.queue = []; G.anim = null; S.live = null; G.done = []; G.redo = []; G.hint = null;
     NT.clear();
-    G.col = P.solvedCol.slice(); G.hist = []; G.moves = 0; G.time = 0; G.started = false; G.cheated = false; G.newRec = false; G.applied = 0; G.askT = 0.3;
+    G.col = P.solvedCol.slice(); G.hist = []; G.moves = 0; G.time = 0; G.started = false; G.cheated = false; G.newRec = false; G.applied = 0; G.askT = 0.3; G.end = null;
     if (P.meta.trivial) { G.mode = 'solved'; return true; }          // easter egg (size 1): nothing to scramble, solved at once
     if (!G.autoScr) { G.mode = 'play'; return true; }          // no automatic scramble: the player scrambles it; a solved state does not count before the first move
     const seq = genScramble(o.n || P.meta.scramble);
@@ -102,7 +102,7 @@
       G.mode = 'play';
     } else {
       const dur = Math.min(0.14, 1.5 / seq.length);
-      seq.forEach((m) => enqueue(m.b, m.d, 'scr', dur));
+      G.end = G.col; seq.forEach((m) => { enqueue(m.b, m.d, 'scr', dur); G.end = P.apply(G.end, P.moveOf(m.b, m.d)); });
     }
     return true;
   }
@@ -144,13 +144,14 @@
   window.__nb = function () { return NB; };
   // the whole solution from the present position as moves [{b,d}]; null when it cannot be known beforehand
   // Extra solvers that know nothing of the scramble: window.RBSOLVERS = [{ match(key, P) -> bool, next(G, P) -> {b,d} | 'wait' | null (solved) | undefined (not handled, fall back), plan(G, P) -> [{b,d}...] | null, state(G)? }]
-  function extSolver() { return (window.RBSOLVERS || []).find((s) => { try { return s.match(G.key, G.P); } catch (e) { return false; } }); }
+  function extSolver() { return G.alone && G.alone === G.hist ? undefined : (window.RBSOLVERS || []).find((s) => { try { return s.match(G.key, G.P); } catch (e) { return false; } }); }
   function waiting() { const X = extSolver(); return X && X.state ? X.state(G) : null; }          // for the message: 'prep' = the tables are being made, 'wait' = it is thinking, null = the next move is known
   // The solver looks at the scrambled puzzle while the player does, so that F3 and F4 begin at once: only before the first turn, and only a solver that works in a Web Worker (`ahead` in its entry)
   function askAhead(dt) {
     if (G.askT === null || G.moves || G.cheated || (G.askT -= dt) > 0) return; const X = extSolver(), P = G.P; G.askT = 0.2; if (P.isSolved(G.col)) return;
     G.ahead = true; const r = X && X.ahead && X.next(G, P); G.ahead = false; if (r !== 'wait') G.askT = null;          // (the tables are not ready yet: again in a moment)
   }
+  function askEarly() { const X = extSolver(); G.ahead = true; if (!X || !X.early || X.early(G, G.P, G.end)) G.end = null; G.ahead = false; }          // (while the scramble is still shown: its end is known)
   function planMoves() {
     const P = G.P, kind = P.meta.solver, out = [];
     const X = extSolver(); if (X && X.plan) { const r = X.plan(G, P); if (r) return r; }
@@ -195,7 +196,7 @@
   function nextSolveMove() {
     const P = G.P;
     if (P.isSolved(G.col)) { G.hist = []; return null; }
-    const X = extSolver(); if (X) { const r = X.next(G, P); if (r !== undefined) return r; }          // a solver registered in window.RBSOLVERS (see the comment above extSolver)
+    const X = extSolver(); if (X) { let r = X.next(G, P); if (window.RBNotation.gone(G, r)) { G.alone = G.hist; r = undefined; } if (r !== undefined) return r; }          // a solver registered in window.RBSOLVERS (see the comment above extSolver)
     const kind = P.meta.solver;
     if (kind === 'table') { const r = P.initSolver().next(G.col); if (r) return r; if (r === null) return null; }
     if (G.hist.length) { const e = G.hist[G.hist.length - 1]; return { b: e.b, d: e.k > 0 ? -1 : 1 }; }    // replay the moves backwards
@@ -206,7 +207,7 @@
   function ease(t) { return t < 0.5 ? 2 * t * t : 1 - 2 * (1 - t) * (1 - t); }
   function update(dt) {
     if (G.mode === 'play' && G.started) G.time += dt;
-    stepView(dt);
+    stepView(dt); if (G.mode === 'scramble' && G.end) askEarly();
     if (G.anim) {
       G.anim.t += dt;
       if (G.anim.t >= G.anim.dur) { const a = G.anim; G.anim = null; applyNow(a.b, a.d, a.src, a.txt); }
@@ -230,7 +231,7 @@
           if (nm === null) setAuto(false); else if (nm !== 'wait') {
             if (G.planWant) { G.planWant = false; showPlan(); }
             if (!G.autoTotal) { let pm = null; try { pm = planMoves(); } catch (e) {} G.autoTotal = pm ? pm.length : 1; }
-            const pc = window.RBNotation.pace(G.autoTotal, dt, 0.25);
+            const pc = window.RBNotation.pace(G.autoTotal, dt, nm.dur || 0.25);          // (dur: the solver wants its plan faster)
             if (pc.instant) { applyNow(nm.b, nm.d, 'auto'); for (let k = 0; k < pc.burst && G.mode === 'play'; k++) { const n2 = nextSolveMove(); if (!n2 || n2 === 'wait') break; applyNow(n2.b, n2.d, 'auto'); } }
             else enqueue(nm.b, nm.d, 'auto', pc.dur);
           }

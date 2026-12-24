@@ -7,6 +7,7 @@ importScripts('heli-solve-box.js');
 self.onmessage = function (ev) {
   const m = ev.data;
   try {
+    if (m.shape === 'cubemix' && m.n > 4 && m.n % 2 && self.HMIXN === undefined) try { importScripts('heli-solve-mixn.js'); } catch (e) { self.HMIXN = null; }
     const H = self.HELI, S = H.create(m.n, m.shape);
     if (S.pieces.length !== m.pieces.length) throw new Error('puzzle differs');
     m.pieces.forEach((q, i) => { const pc = S.pieces[i]; pc.R = q.R; pc.T = q.T; if (q.lg) pc.lg = q.lg; H._refresh(S, i); });

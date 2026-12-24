@@ -3,7 +3,8 @@
 //   RBC3.parse(str54)          facelets (faces U R F D L B, the letters of the centres anywhere) -> state, or null when it is no state of the cube
 //   RBC3.solve(state, opts)    -> {moves: [[b, t], ...], len, ms} or null;   opts: {slices: false, ms: 400 (time budget), max: only answers shorter than this,
 //                              home: true = the centres have to come home too (or the list of the rotations, 9 numbers each, in which the cube may end), same: a number per face U R F D L B = faces with
-//                              equal numbers have the same colour (any state that looks solved will do), centres: [6 masks] = the turn of the centre pieces counts, see below}
+//                              equal numbers have the same colour (any state that looks solved will do), hidden: [states] = the same for any puzzle: the group of the elements that cannot be seen,
+//                              centres: [6 masks] = the turn of the centre pieces counts, see below}
 //   RBC3.best(list, opts)      list = [{s: state | str54, g: turns already spent, tw: turns of the centres}, ...] -> {i, moves, len, ms}: the smallest g + len over all starts
 //   RBC3.more(ms)              after a call with opts.more: true: that search goes on for ms -> a better answer, null = none in this time, false = nothing more to find (or another search has begun);  more(0) forgets it
 //   RBC3.pose(cells, rots)     pieces with their home cells and the rotations they have made -> {s, tw} for the list;   optsOf(P), steps(moves): for the puzzles of game.html
@@ -373,15 +374,22 @@
     if (res) { const x = []; for (let i = R.length - 1; i >= 0; i--) { const r = R[i], c = from[i][e]; [c, r.d + c & 3, r.u + c & 3].forEach((t, j) => { if (t) x.push((r.ax * 3 + [1, 2, 0][j]) * 3 + t - 1); }); e = RMUL[e][RC[r.ax][4 - c & 3]]; } x.reverse().forEach((m) => res.push(m)); }
     return b;
   }
-  let more = null;
+  let more = null; const MOST = 600;          // starts of one search
+  function toH(Q, X) {          // the turns from a state to H, the least of the three axes and of its inverse (8: at least 8)
+    let b = 8; const I = inv(X); for (const Y of [X, I]) for (const S of AXS) {
+      let t = 0, f = 0, m = 0; for (let i = 6; i >= 0; i--) t = t * 3 + (3 - cfl(Y, S, i) % 3) % 3; for (let i = 11; i >= 0; i--) { const x = efl(Y, S, i); if (i < 11) f = f * 2 + (x & 1); if (x >> 1 > 7) m |= 1 << i; }
+      const q = Q.INF[SLI[m] << 11 | f]; if ((q & 15) >= b) continue; const k = (q >>> 8) * 2187 + TC[(q >> 4 & 15) * 2187 + t]; if (!(Q.BM[k >>> 5] >>> (k & 31) & 1)) continue; let h = Math.imul(k, 0x9E3779B1) >>> Q.HB, d = 7; for (let e; (e = Q.HT[h]); h = h + 1 & Q.HM) if (e >>> 4 === k) { d = (e & 15) - 1; break; } if (d < b) b = d;
+    }
+    return b;
+  }
   function best(list, opts) {
-    opts = opts || {}; more = null; const t0 = now(), cen = !!opts.centres, Q = tables(!!opts.slices, cen), eq = opts.same ? twins(opts.same) : null, H = opts.home, fin = !H ? ALLR : H === true ? 1 << RID : H.reduce((w, M) => w | 1 << RI.get(M.map((x) => Math.round(x) + 0).join()), 0); let st = [];
+    opts = opts || {}; more = null; const t0 = now(), cen = !!opts.centres, Q = tables(!!opts.slices, cen), eq = opts.hidden || (opts.same ? twins(opts.same) : null), H = opts.home, fin = !H ? ALLR : H === true ? 1 << RID : H.reduce((w, M) => w | 1 << RI.get(M.map((x) => Math.round(x) + 0).join()), 0); let st = [];
     list.forEach((x, i) => {
       const s = typeof x.s === 'string' ? parse(x.s) : x.s; if (!s) return;
-      if (cen) twLeft(s, x.tw || [0, 0, 0, 0, 0, 0], opts.centres).forEach((tw) => st.push({ X: Object.assign({}, s, { tw: tw }), g: x.g || 0, i: i })); else (eq || [0]).forEach((g) => { let X = s; if (g) { X = mul(g, s); X.o = s.o; } st.push({ X: X, g: x.g || 0, i: i }); });
+      const tl = cen ? twLeft(s, x.tw || [0, 0, 0, 0, 0, 0], opts.centres) : [0]; (eq || [0]).forEach((g) => { let X = s; if (g) { X = mul(g, s); X.o = s.o; } if (cen) tl.forEach((tw) => st.push({ X: Object.assign({}, X, { tw: tw }), g: x.g || 0, i: i })); else st.push({ X: X, g: x.g || 0, i: i }); });
     });
     if (!st.length) return null;
-    st.sort((a, b) => a.g - b.g); if (st.length > 600) st = st.slice(0, 600);          // (more starts than that cannot be searched in the time)
+    if (st.length > MOST) st.forEach((s) => { s.d = s.g + toH(Q, s.X); }); st.sort((a, b) => (a.d - b.d) || a.g - b.g); if (st.length > MOST) st = st.slice(0, MOST);          // (more starts than that cannot be searched in the time: those nearest to H)
     const max = opts.max || 99, z = st.find((s) => isId(s.X) && fin >>> (s.X.o || 0) & 1 && !(cen && s.X.tw)); let r = null;
     if (z && z.g < max) r = { i: z.i, moves: [], len: 0 };
     const it = z && z.g === st[0].g ? null : Q.S.run(st, opts.ms || 400, z ? Math.min(max, z.g) : max, fin, cen); let s = null;

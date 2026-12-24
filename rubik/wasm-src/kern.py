@@ -14,12 +14,15 @@ K = {          # file, global name, first and largest memory, flags
     'insert':  ('insert-kern.js', 'RBINK', 4 * MB, 2048 * MB, '-O3 -fno-builtin'),
     'anneal':  ('anneal-kern.js', 'RBANK', 4 * MB, 1024 * MB, '-Os -fno-builtin'),
     'chop':    ('heli-solve-chop-kern.js', 'CHOPK', 4 * MB, 128 * MB, '-O3 -fno-builtin'),
+    'ways':    ('ways-kern.js', 'HWAYSK', 4 * MB, 1024 * MB, '-Os -fno-builtin -Wl,--allow-undefined'),          # (the page gives it the poses and the contact rule)
+    'shape':   ('heli-solve-shape-kern.js', 'HSHAPEK', 4 * MB, 1024 * MB, '-Os -fno-builtin ' + ENV),          # (way: the page gets a way that is found)
+    'ff':      ('heli-solve-ff-kern.js', 'FFK', 4 * MB, 1024 * MB, '-Os -fno-builtin'),
     'solver4': ('solver4-kern.js', 'RB4K', 32 * MB, 256 * MB, '-Os ' + NOMEM + ' ' + ENV),
     'solver5': ('solver5-kern.js', 'RB5K', 32 * MB, 256 * MB, '-O3 ' + NOMEM + ' ' + ENV),
-    'solver6': ('solver6-kern.js', 'RB6K', 16 * MB, 1024 * MB, '-O3 ' + NOMEM + ' ' + ENV),
+    'solver6': ('solver6-kern.js', 'RB6K', 16 * MB, 1024 * MB, '-O2 -fno-unroll-loops ' + NOMEM + ' ' + ENV),
     'pieces':  ('heli-solve-kern-wasm.js', 'HKERN_WASM', 2 * MB, 1024 * MB, '-O3 -ffp-contract=off -fno-builtin'),          # (its JavaScript is written by hand: heli-solve-kern.js)
 }
-SIMD = ['beam', 'vbeam']; ONLY_WASM = ['pieces']
+SIMD = ['beam', 'vbeam', 'ways', 'shape']; ONLY_WASM = ['pieces']
 def run(*a, **k): return subprocess.run([x for x in a if x], check=True, **k)
 def wasm(name, flags, opt, out, feat=()):
     _, _, m0, m1, _ = K[name]

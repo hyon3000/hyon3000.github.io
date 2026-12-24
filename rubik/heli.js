@@ -88,7 +88,7 @@
   function undo() {
     if (G.mode === 'solved' || busy() || G.hint || !(G.done || []).length) return; if (G.auto) setAuto(false);
     const e = G.done.pop(); e.h1 = G.S.hist.length; (G.redo = G.redo || []).push(e);
-    if (startMove(HC.inverse(e.mv), 'undo')) G.S.hist.length = Math.min(G.S.hist.length, e.h0); else G.done.push(G.redo.pop());
+    if (startMove(Object.assign(HC.inverse(e.mv), { trust: true }), 'undo')) G.S.hist.length = Math.min(G.S.hist.length, e.h0); else G.done.push(G.redo.pop());
   }
   function redo() {
     if (G.mode === 'solved' || busy() || G.hint || !(G.redo || []).length) return; if (G.auto) setAuto(false);
@@ -96,10 +96,14 @@
     if (startMove(e.mv, 'redo')) G.S.hist.length = Math.min(G.S.hist.length, e.h1); else G.redo.push(e);
   }
   // Extra solvers that know nothing of the scramble: window.HSOLVERS = [{ match(shape, cfg) -> bool, next(S, G) -> {p, a} | 'wait' | null (solved) | undefined (not handled), plan(S) -> [{p, a}...] | null }]; a move they return is applied as it is (the history is not unwound)
-  function extSolver() { return (window.HSOLVERS || []).find((s) => { try { return s.match(SH, G.S.cfg); } catch (e) { return false; } }); }
+  function extSolver() { return G.refused > 2 ? undefined : (window.HSOLVERS || []).find((s) => { try { return s.match(SH, G.S.cfg); } catch (e) { return false; } }); }
   // the solver looks at the scrambled puzzle while the player does, so that F3 and F4 begin at once: only before the first turn, and only a solver that works in a Web Worker (`ahead` in its entry)
   function askAhead(dt) { if (G.askT === null || G.moves || G.cheated || (G.askT -= dt) > 0) return; const X = extSolver(); G.askT = 0.2; if (HC.isSolved(G.S)) return; G.ahead = true; const r = X && X.ahead && X.next(G.S, G); G.ahead = false; if (r !== 'wait') G.askT = null; }
-  function nextSolveMove() { const X = extSolver(); if (X) { const r = X.next(G.S, G); if (r === 'wait') return r; if (r) { if (G.planWant) { G.planWant = false; showPlan(); } return Object.assign({ ext: true }, r); } if (r === null) return null; } const h = G.S.hist; return h.length ? HC.inverse(h[h.length - 1]) : null; }
+  // The next turn of the solver, or the last turn back.  A state without an answer: the solver is asked again after one turn back, then after two more, four more ... (a question may take many seconds), at once when the player has made a turn; after an answer it is asked at every turn, as always, and the next miss goes back further, so that there is always an end
+  function nextSolveMove() { const X = extSolver(), h = G.S.hist; if (X && !(G.miss === G.moves && h.length > G.until)) { let r = X.next(G.S, G); if (window.RBNotation.gone(G, r)) { G.refused = 3; r = undefined; } if (r === 'wait') return r; if (r) { if (G.planWant) { G.planWant = false; showPlan(); } G.until = Infinity; return Object.assign({ ext: true }, r); } if (r === null) return null; G.gap = G.miss === G.moves ? 2 * G.gap : 1; G.miss = G.moves; G.until = Math.max(0, h.length - G.gap); } return h.length ? Object.assign(HC.inverse(h[h.length - 1]), { trust: true }) : null; }
+  // One turn of the solver, mv = what nextSolveMove() has said.  A turn that takes back the last one (trust: the engine makes it without the contact test, it was made the other way round) leaves the history with it; a turn of a plan
+  // that the engine refuses is counted: the third time the plans are given up and the history alone leads home, so there is always an end.  (G.backs: turns taken back, for the tests)
+  function play(mv, src, dur, txt) { const h = G.S.hist, ok = startMove(mv, src, dur, txt); if (mv.ext) { if (!ok) G.refused = (G.refused || 0) + 1; } else { h.pop(); if (ok) { h.pop(); G.backs = (G.backs || 0) + 1; } } return ok; }
   function desc(mv) { return '#' + (mv.p + 1) + ' ' + (Math.abs(Math.abs(mv.a) - Math.PI) < 1e-6 ? '180°' : (mv.a > 0 ? '+' : '-') + Math.abs(Math.round(mv.a / DEG * 100) / 100) + '°'); }
   function checkSolved() {
     if (G.mode !== 'play' || !(G.started || G.cheated) || !HC.isSolved(G.S)) return;
@@ -121,16 +125,16 @@
     if (!G.vis && !G.queue.length) {
       if (G.mode === 'scramble') G.mode = 'play';
       else if (G.mode === 'play') {
-        if (G.hint) { G.hint.t += dt; if (G.hint.t >= 0.7) { const h = G.hint; G.hint = null; G.cheated = true; if (h.mv.ext) startMove(h.mv, 'hint', 0.35); else if (G.S.hist.length) { startMove(h.mv, 'hint', 0.35); G.S.hist.pop(); G.S.hist.pop(); } } }
+        if (G.hint) { G.hint.t += dt; if (G.hint.t >= 0.7) { const h = G.hint; G.hint = null; G.cheated = true; if (h.mv.ext || G.S.hist.length) play(h.mv, 'hint', 0.35); } }
         else if (!G.auto && G.hintWait) askHint();
-        else if (G.auto) { const nm = nextSolveMove(); if (!nm) { setAuto(false); checkSolved(); } else if (nm !== 'wait') { G.cheated = true; if (!G.planShown) { G.planShown = true; showPlan(); } if (!G.autoTotal) { let pl = null; try { const X = extSolver(); pl = X && X.plan ? X.plan(G.S) : null; } catch (e) {} G.autoTotal = pl ? pl.length : G.S.hist.length + 1; } const pc = window.RBNotation.pace(G.autoTotal, dt, nm.dur || 0.25); startMove(nm, 'auto', pc.dur); if (!nm.ext) { G.S.hist.pop(); G.S.hist.pop(); for (let b = 0; b < pc.burst; b++) { const n2 = nextSolveMove(); if (!n2 || n2 === 'wait') break; startMove(n2, 'auto', 0.001, ''); if (!n2.ext) { G.S.hist.pop(); G.S.hist.pop(); } } } else for (let b = 0; b < Math.max(nm.burst || 0, pc.burst); b++) { const n2 = nextSolveMove(); if (!n2 || n2 === 'wait') break; startMove(n2, 'auto', 0.001, ''); } } }
+        else if (G.auto) { const nm = nextSolveMove(); if (!nm) { setAuto(false); checkSolved(); } else if (nm !== 'wait') { G.cheated = true; if (!G.planShown) { G.planShown = true; showPlan(); } if (!G.autoTotal) { let pl = null; try { const X = extSolver(); pl = X && X.plan ? X.plan(G.S) : null; } catch (e) {} G.autoTotal = pl ? pl.length : G.S.hist.length + 1; } const pc = window.RBNotation.pace(G.autoTotal, dt, nm.dur || 0.25); play(nm, 'auto', pc.dur); for (let b = 0; b < Math.max(nm.burst || 0, pc.burst); b++) { const n2 = nextSolveMove(); if (!n2 || n2 === 'wait') break; play(n2, 'auto', 0.001, ''); } } }
         else askAhead(dt);
       }
     }
   }
   function newGame(opt) {
     opt = opt || {};
-    G.S = HC.create(NX, SH); NB = makeNB(G.S); NT.enable(!!NB, NB && NB.example); NT.clear(); G.done = []; G.redo = []; G.moves = 0; G.time = 0; G.started = false; G.vis = null; V.piece = null; G.queue = []; G.hint = null; G.hintWait = false; G.cheated = false; G.newRec = false; G.askT = 0.3; setAuto(false);
+    G.S = HC.create(NX, SH); NB = makeNB(G.S); NT.enable(!!NB, NB && NB.example); NT.clear(); G.done = []; G.redo = []; G.moves = 0; G.time = 0; G.started = false; G.vis = null; V.piece = null; G.queue = []; G.hint = null; G.hintWait = false; G.cheated = false; G.newRec = false; G.askT = 0.3; G.refused = 0; G.backs = 0; G.miss = null; setAuto(false);
     if (ISCUB ? !G.S.cfg.planes.length : NN < 2) { G.mode = 'solved'; return; }                    // n = 1: nothing is cut, the cube is solved at once
     const cnt = SPN && { starft: 1, starct: 1, skewbult: 1, qjdodeca: 1 }[SH] ? Math.min(140, { starft: 50, starct: 45, skewbult: 30, qjdodeca: 40 }[SH] + 15 * (NN - 2) + Math.floor(rnd() * 6)) : ISCUB ? Math.min(90, 12 + 3 * (ABC[0] + ABC[1] + ABC[2]) + Math.floor(rnd() * 6)) : Math.min(90, 22 + 7 * (NN - 3 < 0 ? 0 : NN - 3) + Math.floor(rnd() * 6));
     if (!G.autoScr) { G.mode = 'play'; return; }          // no automatic scramble: the player scrambles it; a solved state does not count before the first move
@@ -404,7 +408,7 @@
     if (G.mode === 'scramble' || G.vis || G.queue.length) return KO ? '움직이는 중입니다' : 'Busy';
     let mv; try { mv = window.RBNotation.resolveAll(NB, text, true); } catch (e) { return e.message; }
     if (!mv.length) return true;
-    if (G.mode === 'solved') { G.mode = 'play'; G.moves = 0; G.time = 0; G.started = false; G.cheated = false; G.newRec = false; }
+    if (G.mode === 'solved') { G.mode = 'play'; G.miss = null; G.moves = 0; G.time = 0; G.started = false; G.cheated = false; G.newRec = false; }
     setAuto(false); G.hint = null; NT.plan('');
     mv.forEach((m) => enqueue({ p: m.id, a: m.s !== undefined ? m.s * NB.stepOf(m.id) : NB.angOf(m.id, m.d) * (m.frac || 1) }, 'nota', mv.length > 12 ? 0.12 : 0.22, m.txt));
     return true;

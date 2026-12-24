@@ -38,11 +38,12 @@
         else if (m.cmd === 'solve' && m.id === S.id) {
           S.pending = false; if (m.error || !m.plan) { S.failed = true; return; }
           const moves = [], sigs = [], seen = new Map(); let c = S.reqCol;
-          m.plan.forEach((q) => {          // a colouring met twice (penrose / pandora share colours) cuts the loop out: the page finds its place in the plan by the colouring
+          const add = (b, d) => {          // a colouring met twice (penrose / pandora share colours) cuts the loop out: the page finds its place in the plan by the colouring
             const sg = sigOf(c); if (seen.has(sg)) { const i = seen.get(sg); for (let k = i; k < sigs.length; k++) seen.delete(sigs[k]); moves.length = i; sigs.length = i; }
-            seen.set(sg, moves.length); sigs.push(sg); moves.push({ b: q[0], d: q[1] }); c = S.P.apply(c, S.P.moveOf(q[0], q[1]));
-          });
-          if (!S.P.isSolved(c)) orientFix(S.P, c).forEach((q) => { sigs.push(sigOf(c)); moves.push(q); c = S.P.apply(c, S.P.moveOf(q.b, q.d)); });          // penrose: the solved cube may stand in another orientation than the pairs of faces want
+            seen.set(sg, moves.length); sigs.push(sg); moves.push({ b: b, d: d }); c = S.P.apply(c, S.P.moveOf(b, d));
+          };
+          m.plan.forEach((q) => add(q[0], q[1]));
+          if (!S.P.isSolved(c)) orientFix(S.P, c).forEach((q) => add(q.b, q.d));          // penrose: the solved cube may stand in another orientation than the pairs of faces want (its first turn may take the last one of the plan back: without the cut the page went round for ever)
           S.plan = moves; S.sigs = sigs;
         }
       };

@@ -1,0 +1,51 @@
+// Shapes of the puzzles with flat cuts and many pieces, for heli-solve-ways.js: the page part of the kernel wasm-src/shape.c.  Global HFRAMES.
+// All turns of these puzzles go about axes through the middle, so every piece stands where some rotation r takes one of the cells of the new puzzle.  Rotations that differ by a rotation of the lattice take the cells to the same places:
+// together they are one FRAME (frame 0 = the lattice).  However wildly such a puzzle is mixed, its pieces stand in a handful of frames (3 to 8 at a time, 17 to 50 in all).  So a shape is a few bit sets: per frame the cells that are taken.
+// Which cells a plane turns and which block it is a bit set for every frame and plane, so a shape with 600 pieces is looked at with some hundred operations.  Shapes that are rotations of each other count as one.
+// Same steps as in heli-solve-ways.js (read, near, reach, ways), same meaning of the results.
+(function (root) {
+  'use strict';
+  const H = root.HELI, mul = (A, C) => { const R = new Array(9); for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) R[i * 3 + j] = A[i * 3] * C[j] + A[i * 3 + 1] * C[3 + j] + A[i * 3 + 2] * C[6 + j]; return R; }, one = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  function moments(V, a, b, R) { const m = new Float64Array(19), n = (b - a) / 3; for (let i = a; i < b; i += 3) { let x = V[i], y = V[i + 1], z = V[i + 2]; if (R) { const X = R[0] * x + R[1] * y + R[2] * z, Y = R[3] * x + R[4] * y + R[5] * z; z = R[6] * x + R[7] * y + R[8] * z; x = X; y = Y; } m[0] += x; m[1] += y; m[2] += z; m[3] += x * x; m[4] += y * y; m[5] += z * z; m[6] += x * y; m[7] += y * z; m[8] += z * x; m[9] += x * x * x; m[10] += y * y * y; m[11] += z * z * z; m[12] += x * x * y; m[13] += y * y * z; m[14] += z * z * x; m[15] += x * y * y; m[16] += y * z * z; m[17] += z * x * x; m[18] += x * y * z; } for (let i = 0; i < 19; i++) m[i] /= n; return m; }
+  function kernel(o) {          // WebAssembly with SIMD, without it, or plain JavaScript (o.js / o.nosimd: for tests)
+    const k = root.HSHAPEK, im = { env: { way: (n) => o.way(n), refuse: (c, p, d) => o.refuse(c, p, d) } }; let e = null; const bin = (b) => { const s = atob(b), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; };
+    if (!o.js && typeof WebAssembly !== 'undefined') for (const n of o.nosimd ? ['wasm'] : ['simd', 'wasm']) { try { e = new WebAssembly.Instance(new WebAssembly.Module(bin(k[n])), im).exports; break; } catch (x) { /* the next one */ } }
+    if (!e) e = k.js(im); e.reset(); return e;
+  }
+  const view = (e, T, p, n) => new T(e.memory.buffer, p, n), give = (e, T, a) => { const p = e.alloc(a.length * T.BYTES_PER_ELEMENT + 16); if (!p) throw new Error('HFRAMES: memory'); view(e, T, p, a.length).set(a); return p; };
+  function extend(B, motion) {          // the frame part of the book of a puzzle: its geometry goes to the kernel; motion(B, R, T) -> number of a motion; false: too many cells
+    const N = B.N, V = [], at = [0], pl = B.S.cfg.planes; for (const i of B.tok) { const l = []; for (const f of B.S.pieces[i].home) for (const v of f.v) if (!l.some((o) => Math.abs(o[0] - v[0]) + Math.abs(o[1] - v[1]) + Math.abs(o[2] - v[2]) < 1e-7)) l.push(v); for (const v of l) V.push(v[0], v[1], v[2]); at.push(V.length); }
+    B.V = Float64Array.from(V); B.va = at; B.cm = B.tok.map((_, c) => moments(B.V, at[c], at[c + 1])); B.grid = new Map(); B.cm.forEach((m, c) => { const k = Math.round(m[0] * 64) * 4194304 + Math.round(m[1] * 64) * 2048 + Math.round(m[2] * 64); const l = B.grid.get(k); if (l) l.push(c); else B.grid.set(k, [c]); });
+    B.perm = []; B.rp = []; lattice(B, one); const sym = symmetry(B), e = B.X = kernel(B.kern = Object.assign({ way: null }, root.HFRAMES.test)), nd = B.nd, rot = new Float64Array(B.np * nd * 9); for (let p = 0; p < B.np; p++) for (let d = 0; d < nd; d++) rot.set(H.rotMat(pl[p].axis, B.dl[d]), (p * nd + d) * 9);
+    // orbits of the cells under the rotations of the lattice, without the cells that no plane turns (they never leave their place)
+    const nh = B.perm.length, pm = new Uint16Array(N * nh), orb = new Int32Array(N).fill(-1), base = []; B.perm.forEach((p, h) => pm.set(p, h * N)); for (let c = 0; c < N; c++) { if (orb[c] >= 0) continue; const l = B.perm.map((p) => p[c]); if (!l.some((q) => pl.some((p) => { let lo = 1e9, hi = -1e9; for (let i = at[q]; i < at[q + 1]; i += 3) { const d = p.axis[0] * V[i] + p.axis[1] * V[i + 1] + p.axis[2] * V[i + 2]; lo = Math.min(lo, d); hi = Math.max(hi, d); } return lo >= p.depth - 1e-6 && (p.hi === undefined || hi <= p.hi + 1e-6); }))) continue; l.forEach((q) => { orb[q] = base.length; }); base.push(c); }
+    if (Math.ceil(base.length / 32) * nh > 256 || nh > 64) return false; e.h_init(N, B.np, B.ns, nd, nh, sym.length, base.length, give(e, Float64Array, B.V), give(e, Int32Array, at), give(e, Float64Array, [].concat(...pl.map((p) => p.axis))), give(e, Float64Array, pl.map((p) => p.depth)), give(e, Float64Array, pl.map((p) => p.hi === undefined ? 1e9 : p.hi)), give(e, Float64Array, rot), give(e, Float64Array, [].concat(...B.rp)), give(e, Uint16Array, pm), give(e, Uint8Array, B.di),
+      give(e, Uint8Array, [].concat(...B.cl.map((l) => Array.from({ length: B.ns }, (_, s) => l[s] || 0)))), give(e, Uint8Array, B.stops.map((l) => l.length)), give(e, Uint8Array, [].concat(...sym.map((s) => s.to))), give(e, Uint8Array, sym.map((s) => s.h)), give(e, Uint16Array, base), give(e, Int32Array, orb)); B.orb = base.length;
+    B.turn = B.rp.map((R) => motion(B, R, [0, 0, 0])); return true;
+  }
+  function cellAt(B, m) { const x = m[0] * 64, y = m[1] * 64, z = m[2] * 64, e = 1e-3, L = (v) => { const r = Math.round(v), f = v - r; return f > 0.5 - e ? [r, r + 1] : f < e - 0.5 ? [r, r - 1] : [r]; }; for (const a of L(x)) for (const b of L(y)) for (const c of L(z)) for (const q of B.grid.get(a * 4194304 + b * 2048 + c) || []) { const o = B.cm[q]; let same = true; for (let i = 0; i < 19 && same; i++) if (Math.abs(o[i] - m[i]) > 1e-5) same = false; if (same) return q; } return -1; }
+  // is Q a rotation of the lattice (cells to cells)?  -> its number, -1: no
+  function lattice(B, Q) {
+    for (let h = 0; h < B.perm.length; h++) { const P = B.rp[h]; let d = 0; for (let i = 0; i < 9; i++) d += Math.abs(P[i] - Q[i]); if (d < 1e-5) return h; } const pm = new Uint16Array(B.N); for (let c = 0; c < B.N; c++) { const q = cellAt(B, moments(B.V, B.va[c], B.va[c + 1], Q)); if (q < 0) return -1; pm[c] = q; } B.rp.push(Q); B.perm.push(pm); return B.perm.length - 1;
+  }
+  function symmetry(B) {          // the lattice rotations that take planes to planes (their stops, too), as { plane -> plane, rotation }
+    const pl = B.S.cfg.planes, eq = (a, b) => a.every((x, i) => Math.abs(x - b[i]) < 1e-6), L = [], gen = []; for (const p of pl) p.stops.concat(Math.PI, Math.PI / 2, 2 * Math.PI / 3, 2 * Math.PI / 5).forEach((a) => { if (a && lattice(B, H.rotMat(p.axis, a)) >= 0) gen.push(H.rotMat(p.axis, a)); });
+    for (let i = 0; i < B.perm.length; i++) for (const g of gen) lattice(B, mul(g, B.rp[i])); B.rp.forEach((g, h) => { const to = pl.map((a) => { const v = H.app(g, a.axis); return pl.findIndex((c) => eq(c.axis, v) && Math.abs(c.depth - a.depth) < 1e-6 && Math.abs((c.hi === undefined ? 99 : c.hi) - (a.hi === undefined ? 99 : a.hi)) < 1e-6 && c.stops.length === a.stops.length && c.stops.every((x, i) => Math.abs(x - a.stops[i]) < 1e-6)); }); if (!to.includes(-1)) L.push({ to: to, h: h }); }); return L;
+  }
+  function read(B, S) {          // a state of the engine; null: a plane stands between the stops, or there are too many frames
+    const g = B.stops.map((l, p) => l.findIndex((t) => { const d = Math.abs(t - S.ang[p]) % (2 * Math.PI); return Math.min(d, 2 * Math.PI - d) < 1e-5; })); if (g.includes(-1)) return null; const e = B.X, m = e.mark(), off = e.load(give(e, Float64Array, [].concat(...B.tok.map((i) => S.pieces[i].R))), give(e, Uint8Array, g)); e.release(m); return off < 0 ? null : { off: off };
+  }
+  function near(B, most) { if (B.ftab) return B.ftab; const t0 = Date.now(), e = B.X, low = e.near(most, 19), c = view(e, Int32Array, e.counts(), 32), cnt = Array.from(c).filter((x) => x); B.base = e.mark(); return (B.ftab = { low: low, cnt: cnt, ms: Date.now() - t0 }); }
+  function reach(B, x, T, o) {
+    const e = B.X; e.release(B.base); if (o.val) view(e, Int32Array, e.weights(), o.val.length).set(o.val); const n = e.reach(o.width, o.rounds, o.longer); B.work = e.work(); if (!n) return null; const h = Int32Array.from(view(e, Int32Array, e.hits(), n * 4)), l = []; for (let q = 0; q < n; q++) { const r = e.walk(q), p = view(e, Uint32Array, e.path(), r); l.push({ m: Array.from(p, (y) => [y >> 16, y >> 8 & 255, y & 255]), d: h[q * 4 + 2], q: q }); }
+    l.sort((a, b) => a.m.length + a.d - b.m.length - b.d); return { best: l[0].m.length + l[0].d, in: l };
+  }
+  // every way of `left` more turns after the meeting q; end(motions of the pieces, turns) -> true: enough
+  function ways(B, q, left, end) { const e = B.X; B.kern.way = (n) => end(Int32Array.from(view(e, Uint8Array, e.ends(), B.N), (h) => B.turn[h]), Array.from(view(e, Uint32Array, e.path(), n), (y) => [y >> 16, y >> 8 & 255, y & 255])) ? 1 : 0; return e.down(q.q, left); }
+  // the contact rule in the search (cube:5 and larger): the test of heli-solve-ways-bond.js with numbers of its own for the poses, frame * N + cell (the cell is taken by the piece that belongs there, only the form counts)
+  function strict(B, on) {
+    const e = B.X, N = B.N; if (on && !B.kern.refuse) { const P = Object.assign(Object.create(B), { i: [], R: [], T: [] }), f = root.HWAYS.loose(P), o = [0, 0, 0]; let k = 0;
+      B.kern.refuse = (c, p, d) => { for (const n = e.frames(); k < n; k++) { const R = Array.from(view(e, Float64Array, e.rots() + 72 * k, 9)); for (let q = 0; q < N; q++) { P.i.push(B.tok[q]); P.R.push(R); P.T.push(o); } } return f && f(view(e, Int32Array, e.cells(), N), 0, view(e, Uint16Array, e.turning(), c), c, p, d, 0) ? 1 : 0; }; } e.strict(on ? 1 : 0);
+  }
+  root.HFRAMES = { extend: extend, read: read, near: near, reach: reach, ways: ways, strict: strict, fresh: (B) => B.X.fresh(), test: {} };
+})(typeof window !== 'undefined' ? window : typeof self !== 'undefined' ? self : globalThis);

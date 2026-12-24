@@ -279,8 +279,8 @@
     const out = [];
     list.forEach((m) => {
       const top = out[out.length - 1];
-      if (top && top.p === m.p) { const a = normA(top.a + m.a); if (Math.abs(a) < 1e-7) out.pop(); else top.a = a; }
-      else out.push({ p: m.p, a: normA(m.a) });
+      if (top && top.p === m.p) { const a = normA(top.a + m.a); if (Math.abs(a) < 1e-7) out.pop(); else { top.a = a; if (!m.trust) delete top.trust; } }          // (trust: a turn that takes back one that was made)
+      else out.push(m.trust ? { p: m.p, a: normA(m.a), trust: true } : { p: m.p, a: normA(m.a) });
     });
     return out;
   }
@@ -369,7 +369,12 @@
     const dat = root.HSTAR_DATA && root.HSTAR_DATA[ck], imp = dat ? importTable(model, dat) : null; if (imp) { imp.buildMs = 0; imp.fromData = true; return (CHAINS[ck] = imp); }
     const T = emptyTable(model); T.build(rnd, opts); return (CHAINS[ck] = T);
   }
+  // opts.hist = the turns that have been made ([plane, angle], oldest first): the last reserve for a state that has no answer by itself (heli-solve-back.js).  The plan says how it was found: how = 'state' (the state alone), 'back' (k turns
+  // taken back, or the way that they leave made shorter), 'all' (all turns taken back)
   function solve(shape, n, st, opts) {
+    const back = opts && opts.hist && opts.hist.length && root.HWAYS && root.HWAYS.reserve; let r; try { r = once(shape, n, st, opts); } catch (e) { if (!back) throw e; r = { error: String(e && e.message || e) }; } return r.plan || !back ? r : back(once, shape, n, st, opts, r);
+  }
+  function once(shape, n, st, opts) {
     opts = opts || {}; const rnd = opts.rnd || Math.random, t0 = Date.now();
     const model = buildModel(shape, n); if (!model.moves.length) return { error: 'no moves' };
     const S = loadState(shape, n, st);
@@ -377,10 +382,10 @@
     // opts.word: another solver of the lattice state (phase-worker.js): ok(model, pos) = can it be solved, solve(model, [{ pre: turns that lead to the lattice, pos }]) -> { i, word }.  It gets every way back to the lattice
     // that is found within opts.extra ms after the first one (at most one turn longer) and takes the one with the shortest plan
     const W = opts.word, T = W ? null : getTable(model, rnd, opts.table), list = [], at = new Map(), bud = Object.assign({}, opts.budget); let word = null, pos = null;
-    const two = opts.meet && root.HKERN && root.HKERN.meet ? root.HKERN.meet(S, opts.meet) : null;          // (cuboids of few cells: the shortest plan of all, through jumbled states too)
     // the ways back come from the pose tables of heli-solve-ways.js when they can be used; the engine tests the chosen one (it knows the contacts of the pieces), a refused way is left out and the next best one taken (strict, for fully functional cuboids: many are refused, so the search tests them all itself).
+    // l0.two = the shortest plan of all, through jumbled states too (cuboids of few cells): nothing is left to solve
     // opts.again = a second search for something shorter: no answer is no reason to look for ways with the engine
-    let l0 = !two && W && root.HWAYS ? root.HWAYS.find(S, model, { ms: opts.extra === undefined ? 300 : opts.extra, longer: opts.longer === undefined ? 1 : opts.longer, most: opts.ways || 200, ok: W.ok, cost: W.cost, legal: (w) => root.HWAYS.check(shape, n, st, w), strict: S.cfg.bond === 'ff', orbits: W.orbits }) : null, pre = two ? [] : null; if (l0 && !l0.length) return { error: 'cannot undo the jumbling' }; bud.ms = Math.min(bud.ms || 8000, l0 ? 1500 : 8000);          // (the pose tables have looked far and wide: the engine would only do it again, slowly)
+    let two = null, l0 = W && root.HWAYS ? root.HWAYS.find(S, model, { ms: opts.extra === undefined ? 300 : opts.extra, longer: opts.longer === undefined ? 1 : opts.longer, most: opts.ways || 200, ok: W.ok, cost: W.cost, legal: (w) => root.HWAYS.check(shape, n, st, w), strict: S.cfg.bond === 'ff', orbits: W.orbits, hist: opts.hist, busy: opts.busy, ...opts.find }) : null, pre = null; if (l0 && l0.two) { two = l0.two; pre = []; l0 = null; } if (l0 && !l0.length) return { error: 'cannot undo the jumbling', best: l0.best }; bud.ms = Math.min(bud.ms || 8000, l0 ? 1500 : 8000);          // (the pose tables have looked far and wide: the engine would only do it again, slowly)
     while (l0 && l0.length && !word) { const r = W.solve(model, l0); if (!r) { if (opts.again) return { error: 'nothing shorter' }; if (opts.giveUp) return { error: 'no answer in time' }; break; }          // (giveUp: the solver has a time limit of its own, a second search would only double it)
       if (root.HWAYS.check(shape, n, st, l0[r.i].pre)) { word = r.word; pre = l0[r.i].pre; } else l0 = l0.filter((_, i) => i !== r.i); }
     if (!two && !word) pre = unjumble(S, model, bud, (path) => {
@@ -391,7 +396,7 @@
     if (two) word = []; else if (word) { /* the way is found */ } else if (W && list.length) { const r = W.solve(model, list); if (r) { word = r.word; pre = list[r.i].pre; } } else if (pre === null) return { error: 'cannot undo the jumbling' };
     if (!word) return { error: 'state not in the table' };
     const r = replay(shape, n, st, two || mergeMoves(pre.concat(word.map((k) => ({ p: model.moves[k].p, a: model.moves[k].a }))))); if (r.error) return r;
-    return Object.assign(r, { ms: Date.now() - t0, pre: pre.length, two: !!two }, T ? { tableMs: T.buildMs, base: T.base.length, entries: T.total().cnt } : null);
+    return Object.assign(r, { ms: Date.now() - t0, pre: pre.length, how: 'state', k: 0, two: !!two }, T ? { tableMs: T.buildMs, base: T.base.length, entries: T.total().cnt } : null);
   }
   // On the lattice every turn of the model is legal (the same slots, the same contacts as in the solved puzzle) and it is known which slots it takes where: a plan can be played by turning the poses alone, with the engine's own
   // arithmetic number by number, hence the same signatures, in a small part of the time (a big puzzle has 1300 pieces and plans of 1000 turns).  Tables, made once: the home slots that a plane takes along, where a turn takes them

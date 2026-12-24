@@ -67,16 +67,6 @@
       return out;
     });
   }
-  // meet(S, limit): the shortest plan of a cuboid of few cells through any states, jumbled ones too (two-sided, exact); null = none within limit states
-  function meet(S, limit) {
-    return guard(() => {
-      if (S.cfg.bond !== 'ff' || S.pieces.length > 32 || !load(S)) return undefined;
-      const at = X.meet(limit), a = new Float64Array(mem.buffer, at), st = new Int32Array(mem.buffer, X.meetStat(), 3); root.HKERN.last = { states: st[1], shapes: st[2] };
-      if (a[0] < 0) return null;
-      const out = []; for (let i = 0; i < a[0]; i++) out.push({ p: a[1 + 2 * i], a: a[2 + 2 * i] });
-      return out;
-    });
-  }
   // bfsPlan(S, limit): a path or null
   function bfs(S, limit) {
     return guard(() => {
@@ -134,5 +124,5 @@
       return !q.X.bondTest(S.cfg.planes.indexOf(pl), a);
     } catch (e) { BOND.set(S.cfg, null); return undefined; }          // (a trap or no memory: this puzzle stays with the JS test)
   }
-  root.HKERN = { bond: bond, table: table, dejumble: dejumble, bfs: bfs, meet: meet, load: load, exports: () => X, off: () => { X = null; dead = true; BOND.clear(); } };
+  root.HKERN = { bond: bond, table: table, dejumble: dejumble, bfs: bfs, load: load, exports: () => X, off: () => { X = null; dead = true; BOND.clear(); } };
 })(typeof window !== 'undefined' ? window : self);

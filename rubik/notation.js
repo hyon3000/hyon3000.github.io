@@ -395,5 +395,7 @@
     });
     return out;
   }
-  window.RBNotation = { undoBtns: undoBtns, pace: pace, sharedBox: sharedBox, geo: geo, discreteGeo: discreteGeo, heliGeo: heliGeo, compact: compact, parseSq1: parseSq1, parse: parse, box: box, resolveAll: resolveAll, discreteBox: discreteBox, heliBox: heliBox, panel: panel, tokText: tokText };
+  // auto-solve, last reserve: the solver of the page has said 'wait' for ten minutes on end (a worker that is gone without a word): true = the page goes on without it and takes the turns back.  r = what the solver has said; asked in every frame (after a pause, a hidden page, the time begins again)
+  function gone(G, r) { const t = performance.now(); if (r !== 'wait' || !(t - G.waitT < 2000)) G.wait0 = t; G.waitT = t; return t - G.wait0 > 600000; }
+  window.RBNotation = { undoBtns: undoBtns, pace: pace, gone: gone, sharedBox: sharedBox, geo: geo, discreteGeo: discreteGeo, heliGeo: heliGeo, compact: compact, parseSq1: parseSq1, parse: parse, box: box, resolveAll: resolveAll, discreteBox: discreteBox, heliBox: heliBox, panel: panel, tokText: tokText };
 })();

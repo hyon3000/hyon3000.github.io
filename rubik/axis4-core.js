@@ -1,9 +1,9 @@
 // Cube - short solutions of the axis cube with four layers.  Its pieces are those of a 4x4x4, but all of them are different (the four centres of a face differ in shape), so colours do not tell the solved state, and the solved
-// cube may stand in six of the 24 ways.  Three steps: 1. planes that stand at an odd multiple of 45 degrees are turned back;  2. the kernel of the 4x4x4 solver (solver4-kern.js, super_) finds ways that bring home corners and
+// cube may stand in six of the 24 ways.  The same goes for the dodecahedron with the cuts x, y, z = -0.4, 0, 0.4 (qjdodeca, n = 3): twelve ways, quarter turns only.  Three steps: 1. planes that stand at an odd multiple of 45 degrees are turned back;  2. the kernel of the 4x4x4 solver (solver4-kern.js, super_) finds ways that bring home corners and
 // wings and every centre to its face, with few centres out of order inside the faces;  3. the insertion engine (insert-core.js) completes all these ways at once with short words that move nothing but centres, put in where
 // most turns cancel, and the shortest one is taken.  The plan is replayed on the real engine before it is returned.
 // Plain script for a worker or node, no DOM.  Needs heli-core.js, heli-solve-star-core.js, solver4-kern.js, solver4-core.js, plan-short.js, insert-kern.js, insert-core.js.  Global: RBAX.
-//   const A = RBAX.create(o) (o: js, quick, as in solver4-core.js; A.rest() then makes the parts of the tables that were left for later);  A.solve({ R, T, ang }, { ms }) -> { plan: [{ p, a }], sigs, turns, ms } | { pass: true } (not on the lattice) | { error };   A.more(ms) -> a shorter one, or null (one round of about ms milliseconds)
+//   const A = RBAX.create(o) (o: shape, n: the puzzle, without them the axis cube; js, quick, as in solver4-core.js; A.rest() then makes the parts of the tables that were left for later);  A.solve({ R, T, ang }, { ms }) -> { plan: [{ p, a }], sigs, turns, ms } | { pass: true } (not on the lattice) | { error };   A.more(ms) -> a shorter one, or null (one round of about ms milliseconds)
 (function (root) {
   'use strict';
   const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now()), V = [3, 1, -1, -3], N = 72, Q = Math.PI / 2;
@@ -23,16 +23,16 @@
   const turn = (s, m) => { const o = new Array(N), q = MV[m].perm; for (let i = 0; i < N; i++) o[q[i]] = s[i]; return o; };
 
   function create(o) {
-    const H = root.HELI, X = root.HSTAR, t0 = now(), S0 = H.create(4, 'cubeaxis'), cfg = S0.cfg, lat = (a) => Math.abs(a / Q - Math.round(a / Q)) < 1e-6;
-    // the lattice cell of every piece (six centres stick out of the lattice), the piece of every place
-    const cell = S0.pieces.map((pc) => { const vs = []; pc.home.forEach((f) => f.v.forEach((q) => vs.push(q))); return [0, 1, 2].map((a) => { const x = vs.reduce((s, q) => s + q[a], 0) / vs.length, k = Math.max(0, Math.min(3, Math.floor((x + 1) * 2))); return 2 * k - 3; }); });
+    const H = root.HELI, X = root.HSTAR, t0 = now(), SH = o && o.shape || 'cubeaxis', SN = o && o.n || 4, S0 = H.create(SN, SH), cfg = S0.cfg, lat = (a) => Math.abs(a / Q - Math.round(a / Q)) < 1e-6;
+    // the lattice cell of every piece (by the layers that it lies in), the piece of every place
+    const cell = S0.pieces.map(() => [0, 0, 0]); cfg.planes.forEach((pl, p) => H.members(S0, p).forEach((i) => { cell[i][p >> 2] = 2 * (p & 3) - 3; }));
     const pieceAt = new Map(cell.map((c, i) => [c.join(), i])), PC = PL.map((p) => pieceAt.get(p.slice(0, 3).join())); if (PC.some((x) => x === undefined)) throw new Error('cells');
     const read = (R) => {          // rotations of the pieces -> content of the places, null when a piece is off the lattice
       const s = new Array(N).fill(-1); for (let i = 0; i < N; i++) { const M = R[PC[i]]; if (M.some((x) => Math.abs(x - Math.round(x)) > 1e-3)) return null; const j = at(M, PL[i]); if (j === undefined || s[j] >= 0) return null; s[j] = i; } return s;
     };
     // the turns of the engine: plane and direction of every layer, from the engine itself; the ways the solved cube may stand
-    const layer = new Array(12); cfg.planes.forEach((pl, p) => { const S = H.create(4, 'cubeaxis'); if (!H.apply(S, { p: p, a: Q, trust: true })) return; const k = (read(S.pieces.map((x) => x.R)) || []).join(); for (const t of [1, 3]) for (let l = 0; l < 12; l++) if (turn(ID, l * 3 + t - 1).join() === k) layer[l] = { p: p, s: t === 1 ? 1 : -1 }; }); for (let l = 0; l < 12; l++) if (!layer[l]) throw new Error('layers');
-    const ok = ROT.map((M) => { const S = H.create(4, 'cubeaxis'); S.pieces.forEach((pc, i) => { pc.R = M.slice(); H._refresh(S, i); }); return H.isSolved(S); });
+    const layer = new Array(12); cfg.planes.forEach((pl, p) => { const S = H.create(SN, SH); if (!H.apply(S, { p: p, a: Q, trust: true })) return; const k = (read(S.pieces.map((x) => x.R)) || []).join(); for (const t of [1, 3]) for (let l = 0; l < 12; l++) if (turn(ID, l * 3 + t - 1).join() === k) layer[l] = { p: p, s: t === 1 ? 1 : -1 }; }); for (let l = 0; l < 12; l++) if (!layer[l]) throw new Error('layers');
+    const ok = ROT.map((M) => { const S = H.create(SN, SH); S.pieces.forEach((pc, i) => { pc.R = M.slice(); H._refresh(S, i); }); return H.isSolved(S); });
     const SP = root.RBShort.prep({ d: N, moves: MV, piece: PL.map((p, i) => (i < 24 ? (i / 3 | 0) : i - 16)), col: ID }), SYM = []; for (const M of ROT) for (const f of [1, -1]) { const W = M.map((x) => x * f), sp = PL.map((p) => at(W, p)), mp = MV.map((m) => { const q = new Array(N); for (let i = 0; i < N; i++) q[sp[i]] = sp[m.perm[i]]; const k = q.join(); return MV.findIndex((x) => x.key === k); }); SYM.push({ mp: mp, sp: sp }); }
     const lib = root.RBIns.library(SP, WORDS, Object.assign({ syms: SYM, alt: 4, slack: 2 }, o && o.js ? { js: true } : {})), K = root.RB4.create(o), VIEW = SYM.filter((_, i) => i % 2 === 0); let cur = null;
 
@@ -55,7 +55,7 @@
     }
     // path -> engine turns behind the turns of level(), replayed on the engine: signature of the state before every turn; loops are cut out
     function plan(st, pre, path) {
-      const S = X.loadState('cubeaxis', 4, st), out = [], sigs = [], seen = new Map(); let forced = 0;
+      const S = X.loadState(SH, SN, st), out = [], sigs = [], seen = new Map(); let forced = 0;
       const put = (m) => { const s = X.poseSig(S); if (!H.apply(S, m)) return false; if (seen.has(s)) { const k = seen.get(s); for (let i = k; i < sigs.length; i++) seen.delete(sigs[i]); out.length = sigs.length = k; } seen.set(s, out.length); sigs.push(s); out.push(m); return true; };
       for (const m of pre) if (!put(m)) return null;
       for (const m of path) { const l = layer[m / 3 | 0], t = m % 3 + 1, a = (t === 3 ? -1 : t) * l.s * Q; if (put({ p: l.p, a: a })) continue; if (t === 2 && put({ p: l.p, a: Q })) { if (!put({ p: l.p, a: Q })) { put({ p: l.p, a: Q, trust: true }); forced++; } continue; } if (!put({ p: l.p, a: a, trust: true })) return null; forced++; }          // (a turn that would part the pieces: a half turn in two steps, else without the test, as in heli-solve-axis.js)
@@ -69,7 +69,7 @@
     return {
       ms: now() - t0, wasm: K.wasm, bytes: () => K.e.memory.buffer.byteLength, K: K, rest: K.rest,
       solve: (st, q) => {
-        const t = now(), ms = q && q.ms || 1500, S = X.loadState('cubeaxis', 4, st), pre = level(S); if (!pre) return { pass: true }; const s = read(S.pieces.map((p) => p.R)); if (!s) return { pass: true };
+        const t = now(), ms = q && q.ms || 1500, S = X.loadState(SH, SN, st), pre = level(S); if (!pre) return { pass: true }; const s = read(S.pieces.map((p) => p.R)); if (!s) return { pass: true };
         cur = { st: st, pre: pre, s: s, round: 0, best: null }; for (let i = 0; i < 2 && !cur.best && now() - t < 1.6 * ms; i++) round(ms); return cur.best ? Object.assign({ ms: now() - t }, cur.best) : { error: 'no end' };
       },
       more: (ms) => (cur && cur.best && round(ms) ? cur.best : null),

@@ -45,6 +45,7 @@
   function facelets(S) {          // 6 n^2 colour indices in the cube.js net order (colour = the home direction of the piece face that looks that way), or null when some piece is off the lattice
     const n = S.cfg.n, fl = new Array(6 * n * n).fill(-1);
     for (const pc of S.pieces) {
+      if (S.cfg.surf && !pc.home.some((f) => f.tag >= 0)) continue;          // (a piece inside: nobody sees how it stands, and it holds up nothing)
       if (!isPerm(pc.R)) return null;
       const sl = slotOf(S, pc); if (sl.some((x) => x < 0 || x > n - 1 || Math.abs(x - Math.round(x)) > 1e-6)) return null;
       for (let d = 0; d < 6; d++) {
@@ -61,21 +62,24 @@
     const centre = {}; for (let d = 0; d < 6; d++) centre[fl[d * 9 + 4]] = LET[d];
     let s = ''; for (let i = 0; i < 54; i++) { const ch = centre[fl[i]]; if (!ch) return null; s += ch; } return s;
   }
-  // ---------------------------------------------------------------- n x n x n (n >= 4): solver4-core.js (n = 4), solver5-core.js (n = 5), solver6-core.js (n = 6 .. 8) or the reduction solver of solverN-core.js in a worker, fed with the facelets
-  const NW = { worker: null, ready: false, failed: false, id: 0, cb: {}, key: '' };
-  function nwInit(n) {
+  // ---------------------------------------------------------------- n x n x n (n >= 4): solver4-core.js (n = 4), solver5-core.js (n = 5), solver6-core.js (from 6 on, as far as it goes) or the reduction solver of solverN-core.js in a worker, fed with the facelets
+  const NW = { worker: null, ready: false, failed: false, id: 0, cb: {}, key: '', fail: null, still: 0 };
+  // old: solverN-worker.js, the reserve from 9 layers on: solver6-worker.js refuses the size (RB6.fits), does not start, dies or gives no sign of life for a minute.  What was asked is asked again
+  function nwInit(n, old) {
     const key = window.RBPuzzles.customKey('cube', n);
-    if (NW.key === key && (NW.worker || NW.failed)) return;
+    if (!old && NW.key === key && (NW.worker || NW.failed)) return;
     if (NW.worker) { try { NW.worker.terminate(); } catch (e) {} }
-    NW.worker = null; NW.ready = false; NW.failed = false; NW.cb = {}; NW.key = key;
+    NW.worker = null; NW.ready = false; NW.failed = false; NW.cb = {}; NW.key = key; NW.fail = n > 8 && !old ? () => { const q = Object.values(NW.cb); nwInit(n, true); if (!NW.failed) q.forEach((f) => nwSolve(NW.lastFl, f)); } : null;
+    const fail = () => { if (NW.fail) NW.fail(); else NW.failed = true; }; NW.still = 0;
     try {
-      const w = new Worker(n === 4 ? 'solver4-worker.js' : n === 5 ? 'solver5-worker.js' : n < 9 ? 'solver6-worker.js' : 'solverN-worker.js'); NW.worker = w;
-      w.onmessage = (ev) => { const m = ev.data; if (NW.worker !== w) return; if (m.cmd === 'init') NW.ready = !m.error; else if (m.cmd === 'solvefl' && NW.cb[m.id]) { const f = NW.cb[m.id]; delete NW.cb[m.id]; if (m.error) NW.lastErr = m.error; if (m.error && m.error !== 'no cube' && n > 5 && n < 9) nwOther(NW.lastFl, f); else f(m.error ? null : m.plan); } if (m.error && m.cmd !== 'solvefl') NW.failed = true; };
-      w.onerror = () => { NW.failed = true; };
-      w.postMessage({ cmd: 'init', key: key });
-    } catch (e) { NW.failed = true; }
+      const w = new Worker(n === 4 ? 'solver4-worker.js' : n === 5 ? 'solver5-worker.js' : old ? 'solverN-worker.js' : 'solver6-worker.js'); NW.worker = w;
+      w.onmessage = (ev) => { const m = ev.data; if (NW.worker !== w) return; NW.still = 0; if (m.cmd === 'init') NW.ready = !m.error; else if (m.cmd === 'solvefl' && NW.cb[m.id]) { const f = NW.cb[m.id]; delete NW.cb[m.id]; if (m.error) NW.lastErr = m.error; if (m.error && m.error !== 'no cube' && n > 5 && !old) nwOther(NW.lastFl, f); else f(m.error ? null : m.plan); } if (m.error && m.cmd !== 'solvefl') fail(); };
+      w.onerror = () => { if (NW.worker === w) fail(); };
+      w.postMessage({ cmd: 'init', key: key }); if (NW.fail) nwWatch(w);
+    } catch (e) { fail(); }
   }
-  // a state that solver6-core.js gives up (rare, 8 layers only): the reduction solver takes it, in a worker of its own for this one answer
+  function nwWatch(w) { if (NW.worker !== w) return; if (NW.ready && !Object.keys(NW.cb).length) NW.still = 0; else if (++NW.still > 12) { NW.fail(); return; } setTimeout(nwWatch, 5000, w); }          // (counted in steps of five seconds in which the page itself ran; a long search says 'busy')
+  // a state that solver6-core.js gives up (rare, from 8 layers on): the reduction solver takes it, in a worker of its own for this one answer
   function nwOther(fl, cb) {
     const key = NW.key, w = new Worker('solverN-worker.js'), done = (plan) => { w.terminate(); if (NW.key === key) cb(plan); };
     w.onmessage = (ev) => { if (ev.data.cmd === 'solvefl') done(ev.data.plan || null); }; w.onerror = () => done(null); w.postMessage({ cmd: 'solvefl', key: key, fl: fl });
@@ -239,6 +243,11 @@
 
   // ---------------------------------------------------------------- the long searches, off the main thread (heli-solve-kern-worker.js)
   function run(S, job) {
+    // the mixup cube with an odd number of layers, five or more: the ways that heli-solve-mixn.js finds (in the worker only), shortest first; every one ends in a state that quarter turns can solve.  (The searches below find none when it finds none)
+    if (window.HMIXN && S.cfg.shape === 'cubemix' && S.cfg.n > 4 && S.cfg.n % 2 && (job.kind === 'first' || job.kind === 'all')) { const l = window.HMIXN.ways(S, job.kind === 'all' ? { most: 60, longer: 3 } : {}); return job.kind === 'all' ? l : { stops: l, other: null }; }
+    if (job.kind === 'half') {          // 9 to 16 layers: a state of the game (half turns, then at most four other turns) is solved with half turns alone, about a quarter of the turns (heli-solve-box-half.js).  Only in the worker; null: the general way
+      try { if (typeof importScripts !== 'function') return null; if (!window.HBOXH) importScripts('heli-solve-fi.js', 'heli-solve-fi-half.js', 'heli-solve-box-half.js'); return window.HBOXH.plan(S, { slotOf: slotOf, cloneS: cloneS, latticeOk: latticeOk, dejumbleStops: dejumbleStops }); } catch (e) { return null; }
+    }
     if (job.kind === 'first') {          // the candidates of strategy3
       const c = dejumbleStops(S, 20000, false, 1) || [];
       if (c.length || job.have) return { stops: c, other: null };
@@ -252,31 +261,35 @@
   // offload(S, job, cb) calls cb(run(S, job)) later; without a worker (or when it fails) at once, on this thread.  The returned function cancels the job (cb is then never called).
   const OW = { worker: null, failed: false, id: 0, cur: null };
   function owStop() { if (OW.worker) { try { OW.worker.terminate(); } catch (e) {} } OW.worker = null; OW.cur = null; }
+  function owStart() {
+    const w = new Worker('heli-solve-kern-worker.js'); OW.worker = w;
+    const broken = () => { if (OW.worker !== w) return; const c = OW.cur; OW.failed = true; owStop(); if (c) c.local(); };
+    w.onerror = (e) => { if (e && e.preventDefault) e.preventDefault(); broken(); };
+    w.onmessage = (ev) => { const m = ev.data, c = OW.cur; if (!c || m.id !== c.id) return; if (m.error !== undefined) { broken(); return; } OW.cur = null; if (c.kind === 'bfs') owStop(); c.done(m.result); };          // (the big search leaves a big memory behind: the worker is dropped)
+  }
+  const owAsk = (id, S, job) => OW.worker.postMessage({ id: id, n: S.cfg.n, shape: S.cfg.shape, job: job, pieces: S.pieces.map((pc) => ({ R: pc.R, T: pc.T, lg: pc.lg })), ang: S.ang });
+  const owWarm = (S) => { if (OW.worker || OW.failed || typeof Worker === 'undefined') return; try { owStart(); owAsk(0, S, { kind: 'half' }); } catch (e) { OW.failed = true; owStop(); } };          // (the worker makes its tables; nobody waits for the answer)
   function offload(S, job, cb) {
     const local = () => { cb(run(S, job)); return () => {}; };
     if (OW.failed || typeof Worker === 'undefined') return local();
     if (OW.cur) { const old = OW.cur; owStop(); old.local(); }          // (two solvers never search at once; should one still do so, the older job is finished here)
     const id = ++OW.id, me = { id: id, local: local, kind: job.kind };
     try {
-      if (!OW.worker) {
-        const w = new Worker('heli-solve-kern-worker.js'); OW.worker = w;
-        const broken = () => { if (OW.worker !== w) return; const c = OW.cur; OW.failed = true; owStop(); if (c) c.local(); };
-        w.onerror = (e) => { if (e && e.preventDefault) e.preventDefault(); broken(); };
-        w.onmessage = (ev) => { const m = ev.data, c = OW.cur; if (!c || m.id !== c.id) return; if (m.error !== undefined) { broken(); return; } OW.cur = null; if (c.kind === 'bfs') owStop(); c.done(m.result); };          // (the big search leaves a big memory behind: the worker is dropped)
-      }
+      if (!OW.worker) owStart();
       me.done = cb; OW.cur = me;
-      OW.worker.postMessage({ id: id, n: S.cfg.n, shape: S.cfg.shape, job: job, pieces: S.pieces.map((pc) => ({ R: pc.R, T: pc.T, lg: pc.lg })), ang: S.ang });
+      owAsk(id, S, job);
     } catch (e) { OW.failed = true; owStop(); return local(); }
     return () => { if (OW.cur === me) owStop(); };
   }
   // ---------------------------------------------------------------- strategy 1: reduce to the n x n x n (cubemirror, cubemix)
+  const HFROM = 9, HTO = 16, halves = (n) => n >= HFROM && n <= HTO;          // with so many layers a solution with half turns alone is looked for first (job 'half'; larger ones: it seldom finds one, and its tables take long)
   function strategy3(S, G) {
     // the plan is [dejumble moves] + [two-phase solution] + [orientation fix]; it is built piece by piece, so a stale plan is rebuilt
-    const i = planTake(S);
-    if (i !== undefined) { if (i < PL.plan.length) return PL.plan[i]; }
-    if (PL.plan && PL.end === sigOf(S)) { if (H.isSolved(S)) return null; const fx = orientFix(S); if (fx && fx.length) { if (setPlan(S, fx)) return PL.plan[0]; } PL.plan = null; }
+    const i = planTake(S), step = (j) => (S.cfg.n > 8 && PL.plan.length <= 500 ? Object.assign({ dur: 0.08 }, PL.plan[j]) : PL.plan[j]);          // (dur: the auto solve plays a plan of at most 500 steps faster, so that it does not take longer than a long one, which shows several steps per picture)
+    if (i !== undefined) { if (i < PL.plan.length) return step(i); }
+    if (PL.plan && PL.end === sigOf(S)) { if (H.isSolved(S)) return null; const fx = orientFix(S); if (fx && fx.length) { if (setPlan(S, fx)) return step(0); } PL.plan = null; }
     if (H.isSolved(S)) return null;
-    const nn = S.cfg.n; nwInit(nn); if (NW.failed) return undefined; if (!NW.ready) return 'wait';
+    const nn = S.cfg.n; nwInit(nn); if (NW.failed) return undefined; if (!NW.ready && !halves(nn)) return 'wait';          // (the half turns do not need it)
     if (PL.pending) { if (!PL.job || PL.jobSig === sigOf(S)) return 'wait'; PL.job(); PL.job = null; PL.pending = false; }          // (the state changed while the search ran: drop it)
     const sig0 = sigOf(S);
     if (PL.none === sig0) { PL.none = null; return undefined; }
@@ -299,30 +312,34 @@
     // the plan: the way to the lattice and the solution (text)
     const handle = (pre, alg) => {
       let mv; try { mv = alg ? movesOf(alg) : []; } catch (e) { bad('notation ' + e); return; }
-      const all = pre.concat(mv), D = cloneS(S); let k = 0; for (; k < all.length; k++) if (!H.apply(D, all[k])) { bad('refused ' + JSON.stringify({ at: k, of: all.length, pre: pre.length, p: all[k].p, a: Math.round(all[k].a * 57.3), fail: D.fail || '' })); return; }
+      take(pre.concat(mv), pre);
+    };
+    const take = (all, pre) => {
+      const D = cloneS(S); let k = 0; for (; k < all.length; k++) if (!H.apply(D, all[k])) { bad('refused ' + JSON.stringify({ at: k, of: all.length, pre: pre.length, p: all[k].p, a: Math.round(all[k].a * 57.3), fail: D.fail || '' })); return; }
       if (!H.isSolved(D)) { const fx = orientFix(D); if (fx) all.push.apply(all, fx); }
       PL.pending = false; if (!all.length) { bad('nothing to do'); return; }          // nothing to do yet not solved: give up instead of asking again for ever
       if (!setPlan(S, all)) bad('setPlan');
     };
     const text = (n, moves) => moves.map((q) => bandToken(n, q[0], q[1])).join(' '), same = () => { if (sigOf(S) === sig0) return true; PL.pending = false; return false; };          // (the state changed meanwhile: ask again at the next call)
     const launch = () => {
-      if (!same()) return;
+      if (!same()) return; if (NW.failed) { bad('no worker'); return; }
       if (ci >= cands.length) { if (!more()) bad('no cube state among ' + cands.length); return; }
       const pre = cands[ci++], C = cloneS(S); pre.forEach((m) => H.apply(C, m));
       const fl = facelets(C); if (!fl || !properCentres(fl, nn)) { launch(); return; }
       nwSolve(fl, (plan) => { if (!plan) { launch(); return; } if (same()) handle(pre, text(nn, plan)); });          // (no plan: not a cube state, the next candidate)
     };
-    search({ kind: 'first', have: cands.length > 0 }, (r) => {
+    const general = () => search({ kind: 'first', have: cands.length > 0 }, (r) => {
       r.stops.forEach(addC);
       if (!cands.length && r.other) addC(r.other);
       if (!cands.length) { PL.pending = false; PL.none = sig0; return; }
       launch();
     });
+    if (halves(nn)) search({ kind: 'half' }, (mv) => { if (mv) take(mv, []); else general(); }); else general();
     return PL.none === sig0 ? (PL.none = null, undefined) : 'wait';
   }
   window.HSOLVERS.push({
     match: (shape, cfg) => (shape === 'cubemirror' || shape === 'cubemix') && cfg.n >= 4,          // the solver of the n x n x n in a worker on the n x n facelets.  Not the axis cube: its same-coloured centres and wings differ in shape, so the colours alone do not tell the solved state (heli-solve-axis.js)
-    ahead: true, warm: (cfg) => nwInit(cfg.n),          // the worker and its tables while the player looks at the puzzle; a plan found ahead is taken by the state (planTake), so it holds until the first turn
+    ahead: true, warm: (cfg) => { nwInit(cfg.n); if (halves(cfg.n)) owWarm(H.create(cfg.n, cfg.shape)); },          // the worker and its tables while the player looks at the puzzle; a plan found ahead is taken by the state (planTake), so it holds until the first turn
     next: strategy3,
     plan: (S) => { const i = planTake(S); return i !== undefined && PL.plan ? PL.plan.slice(i) : null; },
   });
