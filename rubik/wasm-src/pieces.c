@@ -414,6 +414,7 @@ static int latticeOk(void) {
   static const double FR[6][3] = {{1,0,0},{0,0,-1},{1,0,0},{1,0,0},{0,0,1},{-1,0,0}}, FD[6][3] = {{0,0,1},{0,-1,0},{0,-1,0},{0,0,-1},{0,-1,0},{0,-1,0}};
   int n = NDIM; memset(FL, 0, 6 * n * n);
   for (int i = 0; i < N; i++) {
+    if (SURF) { int f = 0; while (f < HM[i].nf && HM[i].f[f].tag < 0) f++; if (f == HM[i].nf) continue; }          /* (a piece inside: nobody sees how it stands, and it holds up nothing) */
     const double *R = S.R + 9 * i; if (!isPerm(R)) return 0;
     double sl[3];
     if (MIRL) for (int a = 0; a < 3; a++) sl[a] = (S.lg[3 * i + a] + (MIRL - 1)) / 2.0;
@@ -711,55 +712,66 @@ EXPORT("bondTest") int bondTest(int p, double a) {          /* 1 = the turn hold
 }
 
 /* ---------- the 'cloud' bond (clover / curvy cube), cloudBroken of heli-core.js ---------- */
-static i32 *FIXEDE; static int nFixed;
+/* Two pieces hold each other when three pairs of their points are at most 0.2 apart; the puzzle holds when these contacts make it one part.  Only that is asked for, so every count stops as soon as the answer is known: first the
+   contacts inside the turning group and inside the rest, which stay during the turn (from piece to piece, until each group is one part), then for every angle on the way those between the two groups (until one part is left) */
 #define CD 32          /* cells per axis of the point grid, the cell is 0.2 wide */
-static struct { int n, np; i32 *first, *owner, *next, *nextFix, *cnt, *par; double *pts, *W, *st; u8 *moved; i32 head[CD * CD * CD], headFix[CD * CD * CD]; } CL;
+static struct { int n, np, parts, at; i32 *first, *owner, *next, *cnt, *par, *base, *list, *todo; double *pts, *W, *st; u8 *moved, *seen; i32 head[2][CD * CD * CD]; } CL;          /* head[1]: the points of the turning group, head[0]: the others */
 EXPORT("cloudInit") i32 *cloudInit(int n, int np) {          /* returns the buffer for the number of points of every piece */
-  brk_ = (u32)&__heap_base; CL.n = n; CL.np = np; FIXEDE = 0;
-  CL.first = alloc((n + 1) * 4); CL.owner = alloc(np * 4); CL.next = alloc(np * 4); CL.nextFix = alloc(np * 4); CL.cnt = alloc(n * n * 4); CL.par = alloc(n * 4);
-  CL.pts = alloc(np * 24); CL.W = alloc(np * 24); CL.st = alloc(n * 12 * 8); CL.moved = alloc(n);
+  brk_ = (u32)&__heap_base; CL.n = n; CL.np = np; CL.at = 0;
+  CL.first = alloc((n + 1) * 4); CL.owner = alloc(np * 4); CL.next = alloc(np * 4); CL.cnt = alloc(n * 4); CL.par = alloc(n * 4); CL.base = alloc(n * 4); CL.list = alloc(n * 4); CL.todo = alloc(n * 4);
+  CL.pts = alloc(np * 24); CL.W = alloc(np * 24); CL.st = alloc(n * 12 * 8); CL.moved = alloc(n); CL.seen = alloc(n); memset(CL.cnt, 0, n * 4);
   return CL.first;
 }
 EXPORT("cloudPoints") double *cloudPoints(void) { return CL.pts; }
 EXPORT("cloudState") double *cloudState(void) { return CL.st; }
 EXPORT("cloudMoved") u8 *cloudMoved(void) { return CL.moved; }
 static int cellOf(const double *q, int *c) { for (int d = 0; d < 3; d++) { c[d] = (int)floor(q[d] / 0.2) + CD / 2; if (c[d] < 1 || c[d] > CD - 2) __builtin_trap(); } return (c[0] * CD + c[1]) * CD + c[2]; }
-/* every point of the grid within 0.2 of q: the pieces counted in row me of CL.cnt (only those for which keep is true) */
-static void near(const i32 *head, const i32 *next, const double *q, int me, int keep) {
+/* the points of head within 0.2 of q are counted for their pieces (CL.cnt); the pieces that reach three are put on CL.list from place k on -> the new length.  skip: pieces that are not asked for, 0 = none */
+static int near(const i32 *head, const double *q, const u8 *skip, int k) {
   int c[3]; cellOf(q, c);
   for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) for (int z = -1; z <= 1; z++)
-    for (int t = head[((c[0] + x) * CD + c[1] + y) * CD + c[2] + z]; t >= 0; t = next[t]) {
-      int j = CL.owner[t]; if (keep >= 0 && (j == me || CL.moved[j] != keep)) continue;
-      double dx = CL.W[3 * t] - q[0], dy = CL.W[3 * t + 1] - q[1], dz = CL.W[3 * t + 2] - q[2];
-      if (dx * dx + dy * dy + dz * dz <= 0.2 * 0.2) CL.cnt[(me < j ? me : j) * CL.n + (me < j ? j : me)]++;
+    for (int t = head[((c[0] + x) * CD + c[1] + y) * CD + c[2] + z]; t >= 0; t = CL.next[t]) {
+      const int j = CL.owner[t]; if (CL.cnt[j] >= 3 || (skip && skip[j])) continue;
+      const double dx = CL.W[3 * t] - q[0], dy = CL.W[3 * t + 1] - q[1], dz = CL.W[3 * t + 2] - q[2];
+      if (dx * dx + dy * dy + dz * dz <= 0.2 * 0.2 && ++CL.cnt[j] == 3) CL.list[k++] = j;
     }
+  return k;
 }
-static int cloudTest(const double *ax, double th) {
-  int n = CL.n; double R[9]; rotMat(ax, th, R); memset(CL.cnt, 0, n * n * 4);
-  for (int i = 0; i < n; i++) if (CL.moved[i]) for (int t = CL.first[i]; t < CL.first[i + 1]; t++) { double q[3]; app(R, CL.W + 3 * t, q); near(CL.headFix, CL.nextFix, q, i, -1); }
-  for (int i = 0; i < n; i++) CL.par[i] = i;
-  for (int k = 0; k < nFixed; k++) { int a = findp(CL.par, FIXEDE[2 * k]), b = findp(CL.par, FIXEDE[2 * k + 1]); CL.par[a] = b; }
-  for (int i = 0; i < n; i++) for (int j = i + 1; j < n; j++) if (CL.cnt[i * n + j] >= 3) { int a = findp(CL.par, i), b = findp(CL.par, j); CL.par[a] = b; }
-  int r = findp(CL.par, 0); for (int i = 1; i < n; i++) if (findp(CL.par, i) != r) return 0;
-  return 1;
+static void parts(int g, int left) {          /* the parts of one group (left = its pieces): CL.base = a piece that stands for the part, CL.parts counts them */
+  const int n = CL.n;
+  for (int s = 0; s < n && left; s++) {
+    if (CL.moved[s] != g || CL.seen[s]) continue;
+    int a = 0, b = 0; CL.parts++; CL.seen[s] = 1; CL.base[s] = s; CL.todo[b++] = s; left--;
+    while (a < b && left) {
+      const int i = CL.todo[a++]; memset(CL.cnt, 0, n * 4); int k = 0;
+      for (int t = CL.first[i]; t < CL.first[i + 1] && k < left; t++) k = near(CL.head[g], CL.W + 3 * t, CL.seen, k);
+      for (int u = 0; u < k; u++) { const int j = CL.list[u]; CL.seen[j] = 1; CL.base[j] = s; CL.todo[b++] = j; left--; }
+    }
+  }
+}
+static int cloudTest(const double *ax, double th) {          /* 1 = one part when the group stands at the angle th */
+  const int n = CL.n; double R[9]; int p = CL.parts; if (p == 1) return 1; rotMat(ax, th, R); memcpy(CL.par, CL.base, n * 4);
+  for (int u = 0; u < n; u++) {          /* (from the piece on that held the groups together at the last angle) */
+    const int i = CL.at + u < n ? CL.at + u : CL.at + u - n; if (!CL.moved[i]) continue; memset(CL.cnt, 0, n * 4);
+    for (int t = CL.first[i], k = 0; t < CL.first[i + 1]; t++) {
+      double q[3]; app(R, CL.W + 3 * t, q); const int k0 = k; k = near(CL.head[0], q, 0, k);
+      for (int v = k0; v < k; v++) { const int a = findp(CL.par, i), b = findp(CL.par, CL.list[v]); if (a != b) { CL.par[a] = b; if (--p == 1) { CL.at = i; return 1; } } }
+    }
+  }
+  return 0;
 }
 /* cloudInit's buffer holds first[i] = the index of the first point of piece i (n + 1 values).  1 = broken */
 EXPORT("cloudBroken") int cloudBroken(double x, double y, double z, double a) {
-  int n = CL.n; double ax[3] = {x, y, z};
-  memset(CL.head, 0xff, sizeof CL.head); memset(CL.headFix, 0xff, sizeof CL.headFix);
+  const int n = CL.n; double ax[3] = {x, y, z}; int m = 0;
+  memset(CL.head, 0xff, sizeof CL.head);
   for (int i = 0; i < n; i++) {
-    const double *R = CL.st + 9 * i, *T = CL.st + 9 * n + 3 * i;
+    const double *R = CL.st + 9 * i, *T = CL.st + 9 * n + 3 * i; i32 *head = CL.head[CL.moved[i] ? 1 : 0]; if (CL.moved[i]) { CL.moved[i] = 1; m++; }
     for (int t = CL.first[i]; t < CL.first[i + 1]; t++) {
       double *w = CL.W + 3 * t; app(R, CL.pts + 3 * t, w); w[0] += T[0]; w[1] += T[1]; w[2] += T[2];
-      CL.owner[t] = i; int c[3], h = cellOf(w, c); CL.next[t] = CL.head[h]; CL.head[h] = t;
-      if (!CL.moved[i]) { CL.nextFix[t] = CL.headFix[h]; CL.headFix[h] = t; }
+      CL.owner[t] = i; int c[3], h = cellOf(w, c); CL.next[t] = head[h]; head[h] = t;
     }
   }
-  memset(CL.cnt, 0, n * n * 4);          /* contacts inside the turning group and inside the rest (they stay); every pair is counted from both sides */
-  for (int i = 0; i < n; i++) for (int t = CL.first[i]; t < CL.first[i + 1]; t++) near(CL.head, CL.next, CL.W + 3 * t, i, CL.moved[i]);
-  /* (kept after the point data; the same size every call) */
-  if (!FIXEDE) FIXEDE = alloc(n * n * 8);
-  nFixed = 0; for (int i = 0; i < n; i++) for (int j = i + 1; j < n; j++) if (CL.cnt[i * n + j] >= 6) { FIXEDE[2 * nFixed] = i; FIXEDE[2 * nFixed + 1] = j; nFixed++; }
+  memset(CL.seen, 0, n); CL.parts = 0; parts(1, m); parts(0, n - m);
   double st = ceil(fabs(a) / (15 * PI / 180) - 1e-9); int steps = st > 1 ? (int)st : 1;
   if (!cloudTest(ax, a)) return 1;
   for (int s = 1; s < steps; s++) if (!cloudTest(ax, a * s / steps)) return 1;

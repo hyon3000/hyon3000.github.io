@@ -4,7 +4,7 @@
 const fs = require('fs'), vm = require('vm'), path = require('path');
 const ROOT = path.join(__dirname, '..'), SCALE = +process.argv[2] || 1;
 function load(files, kern) {
-  const ctx = { console, atob, setTimeout, performance, location: { search: '' } }; ctx.window = ctx; ctx.self = ctx; vm.createContext(ctx);
+  const ctx = { console, atob, btoa, setTimeout, performance, location: { search: '' } }; ctx.window = ctx; ctx.self = ctx; vm.createContext(ctx);
   for (const f of (kern ? ['heli-solve-kern-wasm.js', 'heli-solve-kern.js'] : []).concat(files)) vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8'), ctx, { filename: f });
   return ctx;
 }
@@ -105,6 +105,8 @@ turns('starft', 2, N(8), 30);          // Starminx FT
 turns('tetra', 3, N(12), 30);
 turns('cccurvy', 2, N(8), 30);          // Curvy (contact test on point clouds)
 turns('ccclover', 2, N(8), 30);
+turns('cccurvy', 6, N(3), 20);          // (sizes with thin cells, which get finer points)
+turns('ccclover', 9, N(2), 12);
 dejumble('cubemix', 3, N(40));
 dejumble('cubemirror', 3, N(40));
 dejumble('cubeaxis', 3, N(5));

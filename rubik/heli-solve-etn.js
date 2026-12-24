@@ -64,7 +64,7 @@
   function reset(key) { ST.key = key; ST.sigKind = ''; ST.fast = null; ST.plan = null; ST.index = null; ST.pending = false; ST.failed = false; ST.lastSig = ''; ST.repeat = 0; ST.replans = 0; }
   const find = (S) => { if (!ST.plan) return -1; const i = ST.index.get(sigNow(S)); return i === undefined ? -1 : i; };
   window.HSOLVERS.push({
-    match: (shape, cfg) => !!SHAPES[shape] && cfg.planes.length > 0 && !((window.HEDGE_DATA || {})[shape + ':' + cfg.n]) && !/^(ccclover:[567]|cccurvy:[4578])$/.test(shape + ':' + cfg.n),          // (those sizes: anneal-worker.js, see phase-page.js; there are no tables for them here)
+    match: (shape, cfg) => !!SHAPES[shape] && cfg.planes.length > 0 && !((window.HEDGE_DATA || {})[shape + ':' + cfg.n]) && !/^(ccclover:[567]|cccurvy:([4-8]|\d\d+))$/.test(shape + ':' + cfg.n),          // (those sizes: anneal-worker.js, see phase-page.js; there are no tables for them here)
     next: (S, G) => {
       if (HC.isSolved(S)) return null;
       const key = S.cfg.shape + ':' + S.cfg.n; if (ST.key !== key) reset(key);

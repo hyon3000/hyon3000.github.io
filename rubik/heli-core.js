@@ -280,12 +280,31 @@
     const cellOf = (sig) => { if (!byCell.has(sig)) { const c = []; c.samp = []; c.cloud = []; byCell.set(sig, c); } return byCell.get(sig); };
     info.stickers.forEach((s) => {          // the patches of one solid cell (equal "inside which spheres" signature) are one rigid piece
       const nf = info.facets[s.facet].normal, tag = FACES.findIndex((q) => Math.abs(q[0] - nf[0]) + Math.abs(q[1] - nf[1]) + Math.abs(q[2] - nf[2]) < 1e-6), cell = cellOf(s.sig);
-      cell.push({ v: s.verts.map((v) => v.slice()), tag: tag }, { v: s.verts.map((v) => [v[0] - nf[0] * TH, v[1] - nf[1] * TH, v[2] - nf[2] * TH]), tag: -1 });
+      const vs = s.verts.map((v) => v.map((x) => Math.max(-1, Math.min(1, x))));          // (some corners of thin patches came out a little beyond the edge of the cube, up to 0.04 for curvy 13: that showed, and such a cube was never solved)
+      cell.push({ v: vs, tag: tag }, { v: vs.map((v) => [v[0] - nf[0] * TH, v[1] - nf[1] * TH, v[2] - nf[2] * TH]), tag: -1 });
       cell.samp.push(s.pt.slice()); s.samp.forEach((q) => cell.samp.push(q));
     });
     const G = 16; for (let i = 0; i < G; i++) for (let j = 0; j < G; j++) for (let k = 0; k < G; k++) { const q = [-1 + (2 * i + 1) / G, -1 + (2 * j + 1) / G, -1 + (2 * k + 1) / G]; cellOf(sigOf(q)).cloud.push(q); }          // the solid: grid points per cell
-    const cells = []; byCell.forEach((c) => {
+    // Two cells hold together when at least three pairs of their points lie close together (cloudBroken).  In the sizes below some cells are so thin that they have only one or two points of the grid: the solved puzzle was
+    // already in pieces for that test and every turn was refused (curvy 9: the turns of two shells).  Such a cell gets the points of a grid twice, if need be four times as fine.  All other sizes keep their points: their solvers were made with them
+    const thin = n > 8 || (n === 6 && shape === 'cccurvy');
+    function finer(c, sig) {          // (looked for in the neighbourhood of the points that are known)
+      const inside = (q) => sp.spheres.every((s, i) => ((q[0] - s.c[0]) * (q[0] - s.c[0]) + (q[1] - s.c[1]) * (q[1] - s.c[1]) + (q[2] - s.c[2]) * (q[2] - s.c[2]) < s.r * s.r) === (sig[i] === '1')), near = c.cloud.concat(c.samp);
+      for (let g = 32; g <= 64 && c.cloud.length < 3; g *= 2) {
+        const seen = new Set(), out = [], k = 3 * g / 32, lo = (x) => Math.max(0, x - k), hi = (x) => Math.min(g - 1, x + k);
+        near.forEach((p) => {
+          const o = p.map((x) => Math.floor((x + 1) * g / 2));
+          for (let i = lo(o[0]); i <= hi(o[0]); i++) for (let j = lo(o[1]); j <= hi(o[1]); j++) for (let l = lo(o[2]); l <= hi(o[2]); l++) {
+            const key = (i * g + j) * g + l; if (seen.has(key)) continue; seen.add(key);
+            const q = [-1 + (2 * i + 1) / g, -1 + (2 * j + 1) / g, -1 + (2 * l + 1) / g]; if (inside(q)) out.push(q);
+          }
+        });
+        if (out.length > c.cloud.length) c.cloud = out;
+      }
+    }
+    const cells = []; byCell.forEach((c, sig) => {
       if (!c.cloud.length) c.cloud = c.samp.slice();          // a thin cell without a grid point: its surface points stand for it
+      if (thin && c.cloud.length < 3) finer(c, sig);
       if (!c.samp.length) { const m = [0, 0, 0]; c.cloud.forEach((q) => { m[0] += q[0] / c.cloud.length; m[1] += q[1] / c.cloud.length; m[2] += q[2] / c.cloud.length; }); c.samp = [m]; }          // an inner cell: its middle
       cells.push(c);
     });

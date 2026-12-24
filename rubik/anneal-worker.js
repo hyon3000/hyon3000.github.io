@@ -3,7 +3,7 @@
 // ahead = the player only looks at the puzzle, nobody waits: after the first answer it searches again with more time and sends a shorter plan as a second message, solved { better: true }
 self.window = self;
 importScripts('anneal-kern.js', 'anneal-core.js');
-const MS = 2000, BIG = 1200, MORE = 7000;          // time of the first answer / the same for more than 600 pieces / time of the second search
+const MS = 2000, BIG = 1200, MORE = 7000;          // time of the first answer / the same for more than 600 pieces (clover and curvy cubes: MS and a quarter, their plans get much shorter with it) / time of the second search
 let cur = null, job = 0;
 function init(m) {
   if (cur && cur.key === m.key) return cur; const t0 = performance.now(); let model = m.model;
@@ -35,11 +35,17 @@ function answer(c, m, ms, seed) {          // -> the fields of the answer, n = i
 function better(m, me, n) {
   const t0 = performance.now(), x = cur.E.start(m.col, { ms: MORE, seed: m.id + 1000 }), go = () => { if (me !== job) return; const r = x.step(25); if (r === undefined) { setTimeout(go, 0); return; } if (r && r.len < n) postMessage({ cmd: 'solved', id: m.id, key: m.key, better: true, path: r.path, info: { len: r.len }, ms: Math.round(performance.now() - t0) }); }; if (x) setTimeout(go, 0);
 }
+// Clover and curvy cubes: the tables for the ways back from a jumbled shape do not depend on the state, but take seconds, with ten and more layers up to a minute.  They are made while the page still shows the scramble: the plan for a
+// cube with one jumbling turn needs all of them
+function warm(c) {
+  if (c !== cur || c.warm) return; c.warm = true; const S = HELI.create(c.m.n, c.m.shape), pl = S.cfg.planes;
+  for (let p = pl.length - 1; p >= 0; p--) { const a = pl[p].stops.find((x) => Math.abs(Math.sin(x)) > 1e-6); if (a !== undefined && HELI.apply(S, { p: p, a: a })) { answer(c, { hist: [], state: { R: S.pieces.map((q) => q.R), T: S.pieces.map((q) => q.T), ang: S.ang } }, 100, 1); c.last = null; return; } }
+}
 onmessage = function (ev) {
   const m = ev.data, me = ++job, send = (x, t0) => { const y = Object.assign({ cmd: 'solved', id: m.id, key: m.key, info: cur.last, ms: Math.round(performance.now() - t0) }, x); delete y.n; postMessage(y); };
   try {
-    if (m.cmd === 'init') { const c = init(m); postMessage({ cmd: 'ready', key: m.key, ms: c.ms, bytes: c.E.bytes(), wasm: c.E.wasm }); return; }
-    if (m.cmd !== 'solve' || !cur || cur.key !== m.key) return; const t0 = performance.now(), a = answer(cur, m, cur.E.pieces > 600 ? BIG : MS, m.id); send(a, t0);
+    if (m.cmd === 'init') { const c = init(m); postMessage({ cmd: 'ready', key: m.key, ms: c.ms, bytes: c.E.bytes(), wasm: c.E.wasm }); if (/^cc/.test(m.shape)) setTimeout(() => { try { warm(c); } catch (e) { /* they are made when they are needed */ } }, 0); return; }
+    if (m.cmd !== 'solve' || !cur || cur.key !== m.key) return; const t0 = performance.now(), a = answer(cur, m, cur.E.pieces > 600 ? (/^cc/.test(cur.m.shape) ? 1.25 * MS : BIG) : MS, m.id); send(a, t0);
     if (m.ahead && m.col && a.n > 1 && a.n < Infinity) better(m, me, a.n);
   } catch (e) { postMessage({ cmd: 'error', id: m.id, key: m.key, error: String(e && e.message || e) }); }
 };
