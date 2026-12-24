@@ -330,7 +330,9 @@ function toggleItems() {
   }
   syncItemsToGame();
 }
+var activeTheme = 'polynomino';      // the frame's first page (the ticked entry)
 function updateThemeChecks(active) {
+  activeTheme = active;
   var items = ['polycube', 'polynomino', 'polytesseract'];
   for (var i = 0; i < items.length; i++) {
     var el = document.querySelector('.poly-theme-' + items[i] + ' a');
@@ -357,6 +359,7 @@ function toggleBattle() {
   syncItemsToGame();
 }
 function switchToPolynomino() {
+  if (activeTheme === 'polynomino') { closeAllMenus(); return; }      // the ticked theme again: the running game stays, only the menu closes
   document.getElementById('game').src = 'polynomino/game.html' + itemsParam();
   document.querySelector('.polycube-window .title').textContent = 'Polynomino';
   var icon = document.querySelector('.polycube-window .title-icon');
@@ -364,6 +367,7 @@ function switchToPolynomino() {
   updateThemeChecks('polynomino');
 }
 function switchToPolycube() {
+  if (activeTheme === 'polycube') { closeAllMenus(); return; }      // the ticked theme again: the running game stays, only the menu closes
   document.getElementById('game').src = 'game.html' + itemsParam();
   document.querySelector('.polycube-window .title').textContent = 'Polycube';
   var icon = document.querySelector('.polycube-window .title-icon');
@@ -371,6 +375,7 @@ function switchToPolycube() {
   updateThemeChecks('polycube');
 }
 function switchToPolytesseract() {
+  if (activeTheme === 'polytesseract') { closeAllMenus(); return; }      // the ticked theme again: the running game stays, only the menu closes
   document.getElementById('game').src = 'polytesseract/game.html' + itemsParam();
   document.querySelector('.polycube-window .title').textContent = 'Polytesseract';
   var icon = document.querySelector('.polycube-window .title-icon');

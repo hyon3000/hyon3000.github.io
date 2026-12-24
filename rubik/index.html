@@ -284,9 +284,10 @@ ul.menu { min-width: 150px; width: max-content; }
     KEYS.forEach(function (k) { var a = document.querySelector('.th' + k + ' a'); a.textContent = (k === theme ? '✓ ' : '\u3000') + NAMES[k]; });
     document.getElementById('ttitle').textContent = T.title + ' - ' + nameOfTheme(theme); document.title = T.title + ' - ' + nameOfTheme(theme);
   }
-  window.setTheme = function (t) {
-    theme = t; markAuto(false); marks();
+  window.setTheme = function (t, anew) {
     try { localStorage.setItem('rubik_theme', t); } catch (e) {}
+    if (t === theme && !anew) return;      // the ticked entry of the menu again: the running puzzle stays (the custom dialog starts it anew)
+    theme = t; markAuto(false); marks();
     document.getElementById('game').src = framePage(t);
   };
   // ---- custom puzzle: shape (topology) + size ----
@@ -338,12 +339,12 @@ ul.menu { min-width: 150px; width: max-content; }
   };
   window.applyCustom = function () {
     var t = effTopo(), sv = $c('cSize').value;
-    if (t === 'cuboidff' || t === 'cuboidx') { var ck = PZ.customKey(t, [sv, $c('cSize2').value, $c('cSize3').value]); if (!ck) { $c('cErr').textContent = KO ? '세 크기 모두 1 이상의 정수여야 합니다.' : 'All three sizes must be integers of 1 or more.'; return; } closeDlg('customWin'); setTheme(ck); return; }
-    if (t === 'cubeshared') { var sk = PZ.customKey('cubeshared', [sv, $c('cFuse').value]); if (!sk) { $c('cErr').textContent = PZ.sharedProblem(sv, $c('cFuse').value, KO) || (KO ? '오프셋이 올바르지 않습니다.' : 'Invalid offset.'); return; } closeDlg('customWin'); setTheme(sk); return; }
-    if (t === 'cubefused') { var fk = PZ.customKey('cubefused', [sv, $c('cFuse').value]); if (!fk) { $c('cErr').textContent = PZ.fusedProblem(sv, $c('cFuse').value, KO) || (KO ? '융합 형식이 올바르지 않습니다.' : 'Invalid fused spec.'); return; } closeDlg('customWin'); setTheme(fk); return; }
+    if (t === 'cuboidff' || t === 'cuboidx') { var ck = PZ.customKey(t, [sv, $c('cSize2').value, $c('cSize3').value]); if (!ck) { $c('cErr').textContent = KO ? '세 크기 모두 1 이상의 정수여야 합니다.' : 'All three sizes must be integers of 1 or more.'; return; } closeDlg('customWin'); setTheme(ck, true); return; }
+    if (t === 'cubeshared') { var sk = PZ.customKey('cubeshared', [sv, $c('cFuse').value]); if (!sk) { $c('cErr').textContent = PZ.sharedProblem(sv, $c('cFuse').value, KO) || (KO ? '오프셋이 올바르지 않습니다.' : 'Invalid offset.'); return; } closeDlg('customWin'); setTheme(sk, true); return; }
+    if (t === 'cubefused') { var fk = PZ.customKey('cubefused', [sv, $c('cFuse').value]); if (!fk) { $c('cErr').textContent = PZ.fusedProblem(sv, $c('cFuse').value, KO) || (KO ? '융합 형식이 올바르지 않습니다.' : 'Invalid fused spec.'); return; } closeDlg('customWin'); setTheme(fk, true); return; }
     var n = t === 'square' ? (+sv === -0.5 ? -1 : +sv) : Math.floor(+sv), key = PZ.customKey(t, n);
     if (!key) { $c('cErr').textContent = t === 'square' ? (KO ? 'n은 -1 또는 0 이상의 0.5 단위 수(0, 0.5, 1, 1.5, 2, ...)여야 합니다.' : 'n must be -1 or a multiple of 0.5 from 0 up (0, 0.5, 1, 1.5, 2, ...).') : t === 'cubemix' ? (KO ? '크기는 3 이상의 홀수여야 합니다.' : 'The size must be an odd number of 3 or more.') : t === 'cubewindmill' ? (KO ? 'windmill은 크기 3만 가능합니다.' : 'The windmill cube exists only with size 3.') : t === 'cubemirror' ? (KO ? 'mirror는 크기 3 이상이어야 합니다.' : 'The mirror cube needs a size of 3 or more.') : t === 'cubepandora' ? (KO ? 'pandora는 크기 3 이상이어야 합니다.' : 'The pandora cube needs a size of 3 or more.') : (KO ? '크기는 ' : 'The size must be an integer of ') + PZ.MINN[t] + (KO ? ' 이상의 정수여야 합니다.' : ' or more.'); return; }
-    closeDlg('customWin'); setTheme(key);
+    closeDlg('customWin'); setTheme(key, true);
   };
   ['cSize', 'cSize2', 'cSize3', 'cFuse'].forEach(function (id) { document.getElementById(id).addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); applyCustom(); } }); });
   function closeMenus() {

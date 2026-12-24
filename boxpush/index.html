@@ -176,6 +176,7 @@ ul.menu { min-width: 150px; width: max-content; }
   function focusGame() { try { document.getElementById('game').contentWindow.focus(); } catch (e) {} }
   document.getElementById('game').addEventListener('load', focusGame);
   window.setTheme = function (t) {
+    if (t === theme && document.getElementById('game').getAttribute('src') !== 'about:blank') { focusGame(); return; }      // the ticked theme again: the running game stays (about:blank = the first load)
     theme = t; markAuto(false); document.getElementById('game').src = t === '3d' ? 'game3d.html' : 'game.html';
     var tt = NAME + ' ' + t.toUpperCase(); document.getElementById('ttitle').textContent = tt; document.title = tt;
     ['2d', '3d'].forEach(function (k) { var a = document.querySelector('.th' + k + ' a'); a.textContent = (k === t ? '\u2713 ' : '\u3000') + k.toUpperCase(); });

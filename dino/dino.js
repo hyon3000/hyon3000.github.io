@@ -103,7 +103,8 @@
   })();
 
   document.addEventListener('keydown', function (e) {
-    if (e.key === 'F2') { e.preventDefault(); newGame(); }
+    if (e.ctrlKey || e.altKey || e.metaKey) return;          // browser / OS shortcuts (Ctrl+F3 ...) are not game keys
+    if (e.key === 'F2') { e.preventDefault(); if (!e.repeat) newGame(); }   // (a held F2 must not skip the crash screen)
     if (e.key === 'F3') { e.preventDefault(); if (!e.repeat) toggleAuto(); }
   });
 })();

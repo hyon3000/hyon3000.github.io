@@ -202,6 +202,7 @@ document.documentElement.lang = KO ? 'ko' : 'en';
   function gw() { try { return document.getElementById('game').contentWindow; } catch (e) { return null; } }
   window.call = function (f) { var w = gw(); try { if (w && w[f]) return w[f](); } catch (e) {} };
   window.setTheme = function (t) {
+    if (t === theme && document.getElementById('game').getAttribute('src') !== 'about:blank') { try { gw().focus(); } catch (e) {} return; }      // the ticked theme again: the running game stays (about:blank = the first load)
     theme = t; markAuto(false); document.getElementById('game').src = t + '.html' + (/[?&]ai=1/.test(location.search) ? '?ai=1' : '');
     document.getElementById('ttitle').textContent = NAMES[t]; document.title = NAMES[t];
     document.getElementById('ticon').style.backgroundImage = 'url(icon' + t + '.png)';

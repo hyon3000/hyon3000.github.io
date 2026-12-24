@@ -693,6 +693,13 @@
          * @param {Event} e
          */
         onKeyDown: function (e) {
+            // Ctrl / Alt / Meta combinations belong to the browser; remembered per key, so that releasing it starts nothing even if the modifier goes up first
+            var combo = !!(e.ctrlKey || e.altKey || e.metaKey);
+            if (e.type == Runner.events.KEYDOWN) {
+                (this.comboKeys || (this.comboKeys = {}))[e.keyCode] = combo;
+                if (combo) return;
+            }
+
             // Prevent native page scrolling whilst tapping on mobile.
             if (IS_MOBILE && this.playing) {
                 e.preventDefault();
@@ -745,13 +752,16 @@
             var isjumpKey = Runner.keycodes.JUMP[keyCode] ||
                 e.type == Runner.events.TOUCHEND ||
                 e.type == Runner.events.MOUSEDOWN;
+            // a combination never restarts or resumes; ending a jump or ducking below still happens (the player may add Ctrl while holding the key)
+            var combo = e.type == Runner.events.KEYUP &&
+                !!(e.ctrlKey || e.altKey || e.metaKey || (this.comboKeys && this.comboKeys[keyCode]));
 
             if (this.isRunning() && isjumpKey) {
                 this.tRex.endJump();
             } else if (Runner.keycodes.DUCK[keyCode]) {
                 this.tRex.speedDrop = false;
                 this.tRex.setDuck(false);
-            } else if (this.crashed) {
+            } else if (this.crashed && !combo) {
                 // Check that enough time has elapsed before allowing jump key to restart.
                 var deltaTime = getTimeStamp() - this.time;
 
@@ -760,7 +770,7 @@
                         Runner.keycodes.JUMP[keyCode])) {
                     this.restart();
                 }
-            } else if (this.paused && isjumpKey) {
+            } else if (this.paused && isjumpKey && !combo) {
                 // Reset the jump state
                 this.tRex.reset();
                 this.play();

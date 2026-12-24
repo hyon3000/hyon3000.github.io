@@ -776,7 +776,7 @@ function assignCellFromProbability(baseIndex, x, y, z, w) {
   return raw;
 }
 
-function setnextblock() {
+function setnextblock(high) {   // high: the block just locked reaches above the ceiling (see stickblock)
   window.__pieceSeq = (window.__pieceSeq || 0) + 1;
   state.asc = 0;
   [state.nextblock, state.nowblock] = [state.nowblock, state.nextblock];
@@ -823,7 +823,7 @@ function setnextblock() {
 
   state.blockpos[0] = 0;
   state.blockpos[1] = 0;
-  state.blockpos[2] = 14;
+  state.blockpos[2] = 19;   // the next block is turned above everything: a block just locked may still stand where the new one enters
   state.blockpos[3] = 0;
 
   [state.nextblock, state.nowblock] = [state.nowblock, state.nextblock];
@@ -836,8 +836,9 @@ function setnextblock() {
   for (let a = 0; a < k; a += 1) rotate(2, 1, true);
   [state.nextblock, state.nowblock] = [state.nowblock, state.nextblock];
 
+  state.blockpos[2] = 14;
   rotate2();
-  return move(0, 0);
+  return high ? 1 : move(0, 0);   // (it must not touch a block that is still in its way)
 }
 
 // The rotation previews: rbt[plane][dir] = nowblock turned once that way. b[2] (the work box) is left holding the last one.
@@ -1170,6 +1171,7 @@ function applyItemCell(code, x, y, z, w, cells) {
       }
     } else if (code === 119) {
       clear4d(state.blk, 0);
+      state._ovf = false;   // an empty board has room
       return 'reset';
     } else if (code === 104) { state.simplify2 = 0; state.pentaForce = 0; state.monoonly += state.reinforce > 0 ? 22 : 11; state.blk[x][y][z][w] = 256; }
     else if (code === 124) { cells.tline -= state.reinforce > 0 ? 6 : 3; state.blk[x][y][z][w] = 256; }
@@ -1464,7 +1466,7 @@ function settleBoard(cells) {
         }
       }
     }
-    for (let x = 0; x < 7; x += 1) for (let y = 0; y < 7; y += 1) for (let w = 0; w < 7; w += 1) for (let z = 9; z < 26; z += 1) if (state.blk[x][y][z][w] !== 0) state._ovf = true;   // the stack reaches above the ceiling: dead
+    if (noRoom()) state._ovf = true;   // the stack reaches above the ceiling: dead, unless the lines still to be cleared bring it down
   }
 
   // Compacting: remove gaps in each (x,y,w) column along z-axis
@@ -1605,6 +1607,7 @@ function removeline(cascade) {
   filledline += settleBoard(cells);
 
   if (filledline !== 0) filledline += removeline(true);
+  if (!cascade && state._ovf) state._ovf = noRoom();   // game over? Only now, with every full line cleared
   return filledline;
 }
 
@@ -1642,9 +1645,10 @@ function stickblock() {
     state.score += state.gt;
     state.ht = now();
   }
+  let high = false;
   for (let i = 0; i < cells.length; i += 4) {
     const x = cells[i], y = cells[i + 1], z = cells[i + 2], w = cells[i + 3];
-    if (z + state.blockpos[2] > 8) return 1;
+    if (z + state.blockpos[2] > 8) high = true;   // above the ceiling: game over, unless a full line makes room for it (see noRoom)
     state.blk[x + state.blockpos[0]][y + state.blockpos[1]][z + state.blockpos[2]][w + state.blockpos[3]] = state.nowblock[x][y][z][w];
   }
   if (window.__ev) window.__evPlaced(state.nowblock);
@@ -1683,7 +1687,22 @@ function stickblock() {
     }
   }
   if (BATTLE) battleLocked();   // delayed battle-mode items that are centred on this block
-  return setnextblock();
+  if (high && !fullLine()) return 1;
+  if (!setnextblock(high)) return 0;
+  if (!fullLine()) return 1;
+  state._ovf = true;   // no room yet: removeline() decides after it has cleared the full lines
+  return 0;
+}
+
+// is there a full line for removeline() to clear? (a full plane consists of full lines)
+function fullLine() {
+  for (const line of LINES_X.concat(LINES_Y).flat()) for (let z = 0; z < 26; z++) if (line.every(([x, y, w]) => state.blk[x][y][z][w] !== 0)) return true;
+  return false;
+}
+
+// no room left: something lies above the ceiling (a new block enters higher up)
+function noRoom() {
+  return state.blk.some((plane) => plane.some((column) => column.some((v, z) => z > 8 && v.some((u) => u !== 0))));
 }
 
 function calculatescore(line) {
@@ -1697,7 +1716,7 @@ function calculatescore(line) {
   if (state.level > 16) state.level = 16;
 }
 
-function overflowDie() {          // lines were added to a stack that has no room for them: game over (the same ceiling as a block locked too high)
+function overflowDie() {          // no room left after the full lines were cleared, or lines were added to a stack that has no room for them: game over
   state._ovf = false;
   if (state.goverflg || state.startscreen) return false;
   gover(); initBlockState(); return true;

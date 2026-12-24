@@ -186,8 +186,9 @@ ul.menu { min-width: 150px; width: max-content; }
     document.getElementById('ticon').style.backgroundImage = 'url(icon' + theme + '.png)';
   }
   window.setTheme = function (t) {
-    theme = t; curSize = ''; markAuto(false); marks();
     try { localStorage.setItem('nonogram_theme', t); } catch (e) {}
+    if (t === theme) { focusGame(); return; }      // the ticked theme again: the running puzzle stays
+    theme = t; curSize = ''; markAuto(false); marks();
     document.getElementById('game').src = frameUrl();
   };
   function closeMenus() {

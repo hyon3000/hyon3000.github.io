@@ -166,6 +166,7 @@ ul.menu { min-width: 150px; width: max-content; }
   }
   resize(); window.addEventListener('resize', resize);
   window.setTheme = function (t) {
+    if (t === theme) return;      // choosing the ticked theme again must not restart the running game
     theme = t; markAuto(false); document.getElementById('game').src = t === '3d' ? 'game3d.html' : 'game.html';
     document.getElementById('ttitle').textContent = t === '3d' ? 'Breakout 3D' : 'Breakout 2D';
     document.getElementById('ticon').style.backgroundImage = 'url(icon' + t + '.png)';

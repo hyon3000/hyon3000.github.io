@@ -732,7 +732,7 @@ function initBlockState() {
   setnextblock();
 }
 
-function setnextblock() {
+function setnextblock(high) {   // high: the block just locked reaches above the visible board (see stickblock)
   state.asc = 0;
   state.nowblock = state.nextblock;
   state.nowhb = state.nexthb;
@@ -764,7 +764,7 @@ function setnextblock() {
   state.blockpos = [startRow, adjCol];
 
   // Check if placed block overlaps existing - game over
-  return checkCollision(state.nowblock, state.blockpos[0], state.blockpos[1]) ? 1 : 0;
+  return high || checkCollision(state.nowblock, state.blockpos[0], state.blockpos[1]) ? 1 : 0;
 }
 
 function checkCollision(piece, row, col) {
@@ -1006,7 +1006,8 @@ function rotate(dir) {
 }
 
 function applySpecialAging() {
-  for (let r = 0; r < BOARD_H; r++) {
+  const H = state.board.length;   // (more than BOARD_H while a locked block reaches above the board: see stickblock)
+  for (let r = 0; r < H; r++) {
     for (let c = 0; c < BOARD_W; c++) {
       const value = state.board[r][c];
       if (120 <= value && value < 123) {
@@ -1017,7 +1018,7 @@ function applySpecialAging() {
         const _bRange = state.reinforce > 0 ? 2 : 1;
         for (let r2 = r - _bRange; r2 <= r + _bRange; r2++) {
           for (let c2 = c - _bRange; c2 <= c + _bRange; c2++) {
-            if (r2 >= 0 && r2 < BOARD_H && c2 >= 0 && c2 < BOARD_W) {
+            if (r2 >= 0 && r2 < H && c2 >= 0 && c2 < BOARD_W) {
               state.board[r2][c2] = randInt(4) !== 0 ? 98 : 0;
             }
           }
@@ -1026,7 +1027,7 @@ function applySpecialAging() {
         // Immediate explosion 3x3
         for (let r2 = r - 1; r2 <= r + 1; r2++) {
           for (let c2 = c - 1; c2 <= c + 1; c2++) {
-            if (r2 >= 0 && r2 < BOARD_H && c2 >= 0 && c2 < BOARD_W) {
+            if (r2 >= 0 && r2 < H && c2 >= 0 && c2 < BOARD_W) {
               state.board[r2][c2] = 0;
             }
           }
@@ -1080,13 +1081,14 @@ function stickblock() {
     const [r, c] = state.nowblock.cells[i];
     const br = state.blockpos[0] + r;
     const bc = state.blockpos[1] + c;
-    if (br >= BOARD_H) return 1; // game over if block is placed above the visible board
-    if (br >= 0 && br < BOARD_H && bc >= 0 && bc < BOARD_W) {
+    growBoard(br + 1);   // a cell above the visible board: game over, unless a full line makes room for it (see noRoom)
+    if (br >= 0 && bc >= 0 && bc < BOARD_W) {
       state.board[br][bc] = state.nowblock.vals[i];
       const _pv = state.nowblock.vals[i] & 255; state._cPlaced[_pv] = (state._cPlaced[_pv] || 0) + 1;
     }
   }
   // 자폭: placed immediately triggers 3x3 destruction (reinforce: 5x5)
+  const H = state.board.length, high = H > BOARD_H;   // high: the block reaches above the visible board
   const _sdRange = state.reinforce > 0 ? 2 : 1;
   for (let i = 0; i < state.nowblock.cells.length; i++) {
     if ((state.nowblock.vals[i] & 255) === 1) {
@@ -1094,7 +1096,7 @@ function stickblock() {
       const bc = state.blockpos[1] + state.nowblock.cells[i][1];
       for (let r2 = br - _sdRange; r2 <= br + _sdRange; r2++) {
         for (let c2 = bc - _sdRange; c2 <= bc + _sdRange; c2++) {
-          if (r2 >= 0 && r2 < BOARD_H && c2 >= 0 && c2 < BOARD_W) {
+          if (r2 >= 0 && r2 < H && c2 >= 0 && c2 < BOARD_W) {
             state.board[r2][c2] = 0;
           }
         }
@@ -1105,17 +1107,37 @@ function stickblock() {
   if (state.nowhb === 1) {
     for (let c = 0; c < BOARD_W; c++) {
       const col = [];
-      for (let r = 0; r < BOARD_H; r++) { if (state.board[r][c] !== 0) col.push(state.board[r][c]); }
+      for (let r = 0; r < H; r++) { if (state.board[r][c] !== 0) col.push(state.board[r][c]); }
       const resolved = resolveColumn(col);
-      for (let r = 0; r < BOARD_H; r++) { state.board[r][c] = r < resolved.length ? resolved[r] : 0; }
+      for (let r = 0; r < H; r++) { state.board[r][c] = r < resolved.length ? resolved[r] : 0; }
     }
   }
   if (BATTLE) battleLocked();   // delayed battle-mode items that are centred on this block
-  return setnextblock();
+  if ((!high || fullLine()) && !setnextblock(high)) return 0;
+  if (!fullLine()) { state.board.length = BOARD_H; return 1; }
+  state._ovf = true;   // no room yet: removeline() decides after it has cleared the full lines
+  return 0;
+}
+
+// rows above the visible board: they exist only from the moment a block is locked until its full lines are cleared
+function growBoard(rows) {
+  while (state.board.length < rows) state.board.push(Array(BOARD_W).fill(0));
+}
+
+// is there a full line for removeline() to clear?
+function fullLine() {
+  return state.board.some((row) => row.every((v) => v !== 0));
+}
+
+// no room left: something still lies above the visible board (those rows are cut off again here), or the new block overlaps the stack
+function noRoom() {
+  const above = state.board.splice(BOARD_H).some((row) => row.some((v) => v !== 0));
+  return above || checkCollision(state.nowblock, state.blockpos[0], state.blockpos[1]);
 }
 
 // effect of ONE item cell (code) located at (row, c); acc.tline collects the +/- line items. Shared by line clears and by battle-mode slots.
 function applyItemCell(code, row, c, acc, _enf) {
+  const H = state.board.length;
     if (code === 116) { acc.tline -= (_enf ? 4 : 2); state.board[row][c] = 256; }
     else if (code === 117) { acc.tline += (_enf ? 4 : 2); state.board[row][c] = 256; }
     else if (code === 118) {
@@ -1124,12 +1146,13 @@ function applyItemCell(code, row, c, acc, _enf) {
       const _rdRange = _enf ? 2 : 1;
       for (let c2 = c - _rdRange; c2 <= c + _rdRange; c2++) {
         if (c2 >= 0 && c2 < BOARD_W) {
-          for (let r2 = 0; r2 < BOARD_H; r2++) state.board[r2][c2] |= 256;
+          for (let r2 = 0; r2 < H; r2++) state.board[r2][c2] |= 256;
         }
       }
     } else if (code === 119) {
       // All clear
       state.board = create2d(BOARD_W, BOARD_H);
+      state._ovf = false;   // an empty board has room
       return 'reset';
     } else if (code === 104) { state.simplify2 = 0; state.pentaForce = 0; state.monoonly += (_enf ? 22 : 11); state.board[row][c] = 256; }
     else if (code === 124) { acc.tline -= (_enf ? 6 : 3); state.board[row][c] = 256; }
@@ -1150,7 +1173,7 @@ function applyItemCell(code, row, c, acc, _enf) {
       if (_enf) {
         // Reinforce: convert all to normal, then unify to min converted color
         let _minV = 999;
-        for (let r2 = 0; r2 < BOARD_H; r2++) {
+        for (let r2 = 0; r2 < H; r2++) {
           for (let c2 = 0; c2 < BOARD_W; c2++) {
             const _v = state.board[r2][c2];
             if (_v !== 0 && _v < 256) {
@@ -1160,7 +1183,7 @@ function applyItemCell(code, row, c, acc, _enf) {
           }
         }
         if (_minV < 999) {
-          for (let r2 = 0; r2 < BOARD_H; r2++) {
+          for (let r2 = 0; r2 < H; r2++) {
             for (let c2 = 0; c2 < BOARD_W; c2++) {
               if (state.board[r2][c2] !== 0 && state.board[r2][c2] < 256) {
                 state.board[r2][c2] = _minV;
@@ -1169,7 +1192,7 @@ function applyItemCell(code, row, c, acc, _enf) {
           }
         }
       } else {
-        for (let r2 = 0; r2 < BOARD_H; r2++) {
+        for (let r2 = 0; r2 < H; r2++) {
           for (let c2 = 0; c2 < BOARD_W; c2++) {
             if (state.board[r2][c2] !== 0 && state.board[r2][c2] !== 256) {
               state.board[r2][c2] = 33 + (state.board[r2][c2] % 31);
@@ -1201,7 +1224,7 @@ function applyItemCell(code, row, c, acc, _enf) {
       }
     } else if (code === 102) {
       // 상단삭제: clear above this row
-      for (let r2 = row; r2 < BOARD_H; r2++) {
+      for (let r2 = row; r2 < H; r2++) {
         for (let c2 = 0; c2 < BOARD_W; c2++) state.board[r2][c2] = 256;
       }
     } else if (code === 126) {
@@ -1209,7 +1232,7 @@ function applyItemCell(code, row, c, acc, _enf) {
       state.board[row][c] = 256;
       const _rdRng = _enf ? 2 : 1;
       for (let r2 = row - _rdRng; r2 <= row + _rdRng; r2++) {
-        if (r2 >= 0 && r2 < BOARD_H) {
+        if (r2 >= 0 && r2 < H) {
           for (let c2 = 0; c2 < BOARD_W; c2++) state.board[r2][c2] |= 256;
         }
       }
@@ -1217,7 +1240,7 @@ function applyItemCell(code, row, c, acc, _enf) {
       // Bomb creator
       const _bcRate = state.reinforce > 0 ? 50 : 20;
       state.board[row][c] |= 256;
-      for (let r2 = 0; r2 < BOARD_H; r2++) {
+      for (let r2 = 0; r2 < H; r2++) {
         for (let c2 = 0; c2 < BOARD_W; c2++) {
           if ((state.board[r2][c2] & 255) !== 0 && randInt(100) < _bcRate) {
             state.board[r2][c2] = (state.board[r2][c2] & 256) + 120 + randInt(4);
@@ -1227,7 +1250,7 @@ function applyItemCell(code, row, c, acc, _enf) {
     } else if (code === 18) {
       // Hole: remove 30% of all blocks (reinforce: 60%)
       state.board[row][c] |= 256;
-      for (let r2 = 0; r2 < BOARD_H; r2++) {
+      for (let r2 = 0; r2 < H; r2++) {
         for (let c2 = 0; c2 < BOARD_W; c2++) {
           if ((state.board[r2][c2] & 255) !== 0 && randInt(100) < (_enf ? 60 : 30)) {
             state.board[r2][c2] = state.board[r2][c2] & 256;
@@ -1240,7 +1263,7 @@ function applyItemCell(code, row, c, acc, _enf) {
       if (_enf) {
         // Enforced: shuffle across all rows up to max occupied row
         let _maxR = 0;
-        for (let r2 = 0; r2 < BOARD_H; r2++) for (let c2 = 0; c2 < BOARD_W; c2++) {
+        for (let r2 = 0; r2 < H; r2++) for (let c2 = 0; c2 < BOARD_W; c2++) {
           if ((state.board[r2][c2] & 255) !== 0 && r2 > _maxR) _maxR = r2;
         }
         const _vals = [];
@@ -1261,7 +1284,7 @@ function applyItemCell(code, row, c, acc, _enf) {
           state.board[_r][_c] = (state.board[_r][_c] & 256) + _vals[i];
         }
       } else {
-        for (let r2 = 0; r2 < BOARD_H; r2++) {
+        for (let r2 = 0; r2 < H; r2++) {
           const vals = [];
           const cols = [];
           for (let c2 = 0; c2 < BOARD_W; c2++) {
@@ -1317,7 +1340,7 @@ function processLine(row) {
     if (_ar === 'reset') return { filled, tline: 0, hardReset: true };
   }
   if (_mirrorFlag) {
-    for (let r2 = 0; r2 < BOARD_H; r2++) {
+    for (let r2 = 0; r2 < state.board.length; r2++) {
       for (let i = 0; i < Math.floor(BOARD_W / 2); i++) {
         const tmp = state.board[r2][i];
         state.board[r2][i] = state.board[r2][BOARD_W - 1 - i];
@@ -1331,10 +1354,10 @@ function processLine(row) {
 
 // board clean-up after item effects: remove marked cells, +/- lines (totalTline), gap clear. Returns the extra lines made by the gap clear.
 function settleBoard(totalTline) {
-  var compactLines = 0;
+  var compactLines = 0, H = state.board.length;
   if (totalTline < 0) {
     // Remove bottom rows
-    for (let r = 0; r < -totalTline && r < BOARD_H; r++) {
+    for (let r = 0; r < -totalTline && r < H; r++) {
       for (let c = 0; c < BOARD_W; c++) state.board[r][c] = 256;
     }
     totalTline = 0;
@@ -1343,13 +1366,13 @@ function settleBoard(totalTline) {
   // Compact: remove cells >= 256, shift column down (like polycube cell-level compaction)
   for (let c = 0; c < BOARD_W; c++) {
     let t = 0;
-    for (let r = 0; r < BOARD_H; r++) {
+    for (let r = 0; r < H; r++) {
       if (state.board[r][c] < 256) {
         state.board[t][c] = state.board[r][c];
         t++;
       }
     }
-    for (; t < BOARD_H; t++) {
+    for (; t < H; t++) {
       state.board[t][c] = 0;
     }
   }
@@ -1357,8 +1380,9 @@ function settleBoard(totalTline) {
   if (totalTline > 0) {
     state._evGarb = (state._evGarb || 0) + totalTline; state._cGarb = (state._cGarb || 0) + totalTline;
     // Add garbage lines at bottom
-    for (let r = BOARD_H - totalTline; r < BOARD_H; r++) for (let c = 0; c < BOARD_W; c++) if (state.board[r][c] !== 0) state._ovf = true;   // pushed out of the board: dead
-    for (let r = BOARD_H - 1; r >= totalTline; r--) {
+    for (let r = BOARD_H - totalTline; r < H; r++) for (let c = 0; c < BOARD_W; c++) if (state.board[r][c] !== 0) state._ovf = true;   // pushed out of the board: dead
+    if (state._ovf) { growBoard(H + totalTline); H = state.board.length; }   // (unless the lines still to be cleared bring it back: see noRoom)
+    for (let r = H - 1; r >= totalTline; r--) {
       for (let c = 0; c < BOARD_W; c++) state.board[r][c] = state.board[r - totalTline][c];
     }
     for (let r = 0; r < totalTline; r++) {
@@ -1374,16 +1398,16 @@ function settleBoard(totalTline) {
     state.compactPending = false;
     for (let c = 0; c < BOARD_W; c++) {
       const col = [];
-      for (let r = 0; r < BOARD_H; r++) {
+      for (let r = 0; r < H; r++) {
         if (state.board[r][c] !== 0) col.push(state.board[r][c]);
       }
       const resolved = resolveColumn(col);
-      for (let r = 0; r < BOARD_H; r++) {
+      for (let r = 0; r < H; r++) {
         state.board[r][c] = r < resolved.length ? resolved[r] : 0;
       }
     }
     // Count and remove filled lines (no score multiplier, just base 20 per line)
-    for (let r = 0; r < BOARD_H; r++) {
+    for (let r = 0; r < H; r++) {
       let full = true;
       for (let c = 0; c < BOARD_W; c++) {
         if (state.board[r][c] === 0) { full = false; break; }
@@ -1397,10 +1421,10 @@ function settleBoard(totalTline) {
       // Re-compact after removing lines
       for (let c = 0; c < BOARD_W; c++) {
         let t = 0;
-        for (let r = 0; r < BOARD_H; r++) {
+        for (let r = 0; r < H; r++) {
           if (state.board[r][c] !== 0) { state.board[t][c] = state.board[r][c]; t++; }
         }
-        for (; t < BOARD_H; t++) state.board[t][c] = 0;
+        for (; t < H; t++) state.board[t][c] = 0;
       }
       state.lines += compactLines;
       state.score += 20 * compactLines;
@@ -1426,7 +1450,7 @@ function removeline(cascade) {
   let filledline = 0;
   let totalTline = 0;
 
-  for (let r = 0; r < BOARD_H; r++) {
+  for (let r = 0; r < state.board.length; r++) {
     const result = processLine(r);
     if (result.hardReset) return 0;
     filledline += result.filled || 0;
@@ -1436,6 +1460,7 @@ function removeline(cascade) {
   filledline += settleBoard(totalTline);
 
   if (filledline !== 0) filledline += removeline(true);
+  if (!cascade && state._ovf) state._ovf = noRoom();   // game over? Only now, with every full line cleared
   return filledline;
 }
 
@@ -1450,7 +1475,7 @@ function calculatescore(line) {
   if (state.reinforce > 0 && line > 0) state.reinforce = Math.max(0, state.reinforce - line);
 }
 
-function overflowDie() {          // lines were added to a stack that has no room for them: game over
+function overflowDie() {          // no room left after the full lines were cleared, or lines were added to a stack that has no room for them: game over
   state._ovf = false;
   if (state.goverflg || state.startscreen) return false;
   gover(); initBlockState(); return true;

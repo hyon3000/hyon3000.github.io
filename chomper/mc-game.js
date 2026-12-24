@@ -9,7 +9,11 @@ const G = window.G = { D: D, KO: KO, T: T, sim: sim, canvas: canvas, ctx: ctx, m
   cam: { yaw: 0.65, pitch: 0.55, tYaw: null, tPitch: null }, fps: 60, autoRestartAt: 0, lastPlanQ: -1, autoT: 0, autoNode: -1, noAutoRestart: false, muted: false, flashT: 0, camRot: false, stopped: false, stats: { games: 0 } };
 const KEY_BEST = 'chomper' + D + 'd_best', KEY_MUTE = 'chomper_muted';
 try { G.best = parseInt(localStorage.getItem(KEY_BEST), 10) || 0; G.muted = localStorage.getItem(KEY_MUTE) === '1'; } catch (e) {}
-function saveBest() { try { localStorage.setItem(KEY_BEST, String(G.best)); } catch (e) {} }
+let savedBest = G.best;
+function saveBest() { try { localStorage.setItem(KEY_BEST, String(G.best)); savedBest = G.best; } catch (e) {} }
+// saving is throttled while playing, so write what is left when the page goes away (reload, close, theme switch, phone app switch)
+function flushBest() { if (G.best > savedBest) saveBest(); }
+window.addEventListener('pagehide', flushBest); document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') flushBest(); });
 const embedded = function () { try { return window.parent !== window && !!window.parent.setAutoMark; } catch (e) { return false; } };
 function reportAuto() { try { if (window.parent !== window && window.parent.setAutoMark) window.parent.setAutoMark(G.auto); } catch (e) {} }
 
@@ -250,7 +254,8 @@ function drawHud() {
   if (sim.lives > 7) neon('x' + sim.lives, 18 * U + 7 * 24 * U, by, 11, '#c9ffb8');
   for (let i = 0; i < Math.min(sim.level, 5); i++) S.drawFruit(ctx, ((sim.level - 1 - i) % 8 + 8) % 8, w - 18 * U - i * 24 * U, by, 8 * U);
   if (G.auto) neon(T('자동 플레이 (F3 끄기)', 'AUTO PLAY (F3 to stop)'), w / 2, 30 * U, 10, '#ffe14a', 'center');
-  if (G.hint) neon(T('힌트: 추천 방향', 'HINT: suggested move') + (D === 3 && !G.hint.armed ? '  (' + T('시점 회전 중', 'rotating view') + ')' : ''), w / 2, 44 * U, 10, '#ffe14a', 'center');
+  // between the score row and the maze, where auto play has its line (auto play takes no hint, so the two texts never share it)
+  if (G.hint) neon(T('힌트: 추천 방향', 'HINT: suggested move') + (D === 3 && !G.hint.armed ? '  (' + T('시점 회전 중', 'rotating view') + ')' : ''), w / 2, 29 * U, 10, '#ffe14a', 'center');
   if (G.mode === 'play' && sim.phase === 'ready') neon(T('준비!', 'READY!'), w / 2, h * (D === 2 ? 0.56 : 0.2), 22, '#ffe14a', 'center');
   if (G.mode === 'play' && sim.phase === 'clear') neon(T('레벨 클리어!', 'LEVEL CLEAR!'), w / 2, h * 0.5, 24, '#7ff0e0', 'center');
 }

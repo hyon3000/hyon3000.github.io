@@ -10,7 +10,7 @@
   const canvas = document.getElementById('app'), ctx = canvas.getContext('2d');
   const N = 6, H = 14, MAXK = 14, DK = 11, SPEED = 18, STEP = 0.12, HIT = 0.92, SH = [3, 3, 0.5];      // layer >= DK = game over
   const L = KO ? { over: '게임 오버', retry: '다시 하려면 터치', aim: '바닥 지도 / 발사대: 누르고 움직여 조준, 떼면 발사', rot: ['다른 곳을 끌면', '시점 회전'], level: '레벨', clear: '모두 제거! +100', next: '다음', row: '새 층: %발 후' }
-              : { over: 'GAME OVER', retry: 'TAP TO RETRY', aim: 'Map / shooter: press, move to aim, release to fire', rot: ['Drag elsewhere to', 'rotate the view'], level: 'LEVEL', clear: 'CLEARED +100', next: 'NEXT', row: 'NEW LAYER IN % SHOT(S)' };
+              : { over: 'GAME OVER', retry: 'TAP TO RETRY', aim: 'Map / shooter: press, move to aim, release to fire', rot: ['Drag elsewhere to', 'rotate the view'], level: 'LEVEL', clear: 'CLEARED +100', next: 'NEXT', row: 'NEW LAYER\nIN % SHOT(S)' };
   const S = { mode: 'start', level: 1, score: 0, best: 0, grid: [], since: 0, rows: 0, nc: 2, cur: 0, next: 0, shot: null, shotCount: 0, az: 0.8, el: 1.2, fx: [], plan: null, auto: false, autoT: 0,
     yaw: -0.5, pitch: 0.5, msg: '', msgT: 0, flash: 0, over0: 0, cw: 0, ch: 0, sc: 1, cx: 0, cy: 0, tex: null, bg: null, drag: null, held: { l: 0, r: 0, u: 0, d: 0 } };
   try { S.best = parseInt(localStorage.getItem('bubble3d_best'), 10) || 0; } catch (e) {}
@@ -321,7 +321,8 @@
     drawMap();
     const nr = nextRect(), left = SHOTS_PER_ROW - S.since;
     label(L.next, nr.x + nr.w * 0.25, nr.y + nr.h * 0.12, cw * 0.034, '#9cf'); BO.drawBubble(ctx, nr.x + nr.w * 0.25, nr.y + nr.h * 0.45, cw * 0.05, S.next);
-    label(L.row.replace('%', left), nr.x + nr.w * 0.7, nr.y + nr.h * 0.12, cw * 0.028, '#fc8');
+    const row = L.row.replace('%', left).split('\n'), two = row.length > 1;                        // the English text is too wide for one line beside NEXT
+    row.forEach(function (t, i) { label(t, nr.x + nr.w * 0.7, nr.y + nr.h * 0.12 + (two ? (i - 0.5) * cw * 0.03 : 0), cw * (two ? 0.026 : 0.028), '#fc8'); });
     for (let i = 0; i < SHOTS_PER_ROW; i++) { const x = nr.x + nr.w * 0.7 - (SHOTS_PER_ROW - 1) * cw * 0.03 + i * cw * 0.06, y = nr.y + nr.h * 0.45; ctx.beginPath(); ctx.arc(x, y, cw * 0.022, 0, 7); ctx.fillStyle = i < S.since ? '#f84' : 'rgba(255,255,255,0.12)'; ctx.fill(); ctx.strokeStyle = '#fc8'; ctx.lineWidth = 1; ctx.stroke(); }
     label(L.rot[0], nr.x + nr.w * 0.5, nr.y + nr.h * 0.78, cw * 0.026, '#888'); label(L.rot[1], nr.x + nr.w * 0.5, nr.y + nr.h * 0.78 + cw * 0.034, cw * 0.026, '#888');
     if (S.mode === 'over') {

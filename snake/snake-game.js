@@ -10,7 +10,11 @@ const G = window.G = { D, KO, T, sim, canvas, ctx, mode: 'start', auto: false, h
   cam: { yaw: 0.6, pitch: 0.5, tYaw: null, tPitch: null, x: sim.W / 2, y: sim.W / 2, scale: 0.3 }, fps: 60, autoRestartAt: 0, final: null, lastSave: 0, hintMsg: '', hintMsgT: 0 };
 const KEY_BEST = 'snake' + D + 'd_best';
 try { G.best = parseInt(localStorage.getItem(KEY_BEST), 10) || 0; } catch (e) {}
-function saveBest() { try { localStorage.setItem(KEY_BEST, String(G.best)); } catch (e) {} }
+// writes only a higher record than the stored one: nothing new = no write, and a second open tab cannot lower it
+function saveBest() { try { if (G.best > (parseInt(localStorage.getItem(KEY_BEST), 10) || 0)) localStorage.setItem(KEY_BEST, String(G.best)); } catch (e) {} }
+// the in-run save is throttled: save what is left when the page goes away (close, reload, theme switch; 'hidden' for phones)
+window.addEventListener('pagehide', saveBest);
+document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') saveBest(); });
 const embedded = function () { try { return window.parent !== window && !!window.parent.setAutoMark; } catch (e) { return false; } };
 function reportAuto() { try { if (window.parent !== window && window.parent.setAutoMark) window.parent.setAutoMark(G.auto); } catch (e) {} }
 
@@ -83,6 +87,7 @@ function tick(dt) {
   if (G.mode === 'play' && P && P.alive) {
     let tw = null, boost = false;
     if (G.auto) {
+      if (G.hint && sim.time >= G.hint.until) G.hint = null;          // only shown here, but it must go away as in manual play
       if (sim.ticks >= autoNext) {
         autoDec = SnakeSim.aiDecide(sim, P, SnakeSim.AUTO_P); autoNext = sim.ticks + 3;
         if (D === 3) planCamera(P.h, autoDec.tw);
