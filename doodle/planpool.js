@@ -83,6 +83,7 @@ window.DP.makePool = function () {
     },
     waiting: function (j) {
       if (j.done || dead) return false;
+      if (!j.sent && wanted !== j) { wanted = j; j.since = 0; pump(); }                   // another search had its turn in between
       if (!j.since) j.since = Date.now();             // timed from the first wait, not from sending: a finished result may still sit in the message queue
       else if (Date.now() - j.since > JOB_LIMIT) { fail('no answer'); return false; }
       return true;

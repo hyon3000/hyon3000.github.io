@@ -101,7 +101,7 @@ DP.kind({ id: 'hatch', min: 12, build: function (g) {
     g.ground([[0, y1], [a, y1], [x, y], [W, y]]); g.pit(a, x);
     for (i = 0; i < k; i++) {
       xh = a + 4 + w + i * (2 * w + s); g.block(xh + w, y1, xh + w + s, y1 + 18, 'slab'); g.door(xh - w, y1 + 1, xh + w, y1 + 17, g.first && !i ? a - 50 : x + 50 + 70 * (i - g.first), g.first && !i ? y1 : y);
-      end = y1 + (i ? g.rr(170, 280) : g.rr(205, 260)); g.block(xh - 40, end, xh + 40, DEEP); g.sill(xh - 35, end, n > 1 ? 16 : 54); g.sill(xh + 35, end, n > 1 ? 16 : 54); if (i < k - 1 || n > 1) g.spot(xh, end - 24); else g.star(xh, end - 24);
+      end = y1 + (i ? g.rr(170, 280) : g.rr(205, 260)); g.block(xh - 40, end, xh + 40, DEEP); g.sill(xh - 35, end, n > 1 || !g.last ? 16 : 54); g.sill(xh + 35, end, n > 1 || !g.last ? 16 : 54); if (i < k - 1 || n > 1) g.spot(xh, end - 24); else g.star(xh, end - 24);
     }
     if (n > 1) stone(Math.min(1130, x + 90 + 70 * (k - g.first) + g.rr(0, 100)), y, g.rr(50, 150), n < 4); if (n > 3) g.star(xh + w + s - 26, y1 - 24);                  // the last one: back up at the end of the bridge
   } else {                                          // storeys: down through one trapdoor, back along the floor below, down through the other one, out at the bottom

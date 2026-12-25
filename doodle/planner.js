@@ -2,16 +2,17 @@
    It tries out drawings and presses in COPIES of the physics world (DP.Sim restored from a snapshot, same planck.js code, no rendering) and returns a plan:
    what to draw, pin, erase, cut and press, and at which step. The page then does exactly that, like a player.
    First the cheap ideas for the whole course (a plank over a pit, a ramp up a wall ...). When they do not reach every star, one star at a time from wherever the ball is:
-   ride.js (a track to the star and presses on the ball), then carry.js (lift the ball in a pegged bowl and take it there).
+   ride.js (a track to the star and presses on the ball), then pipe.js (lines on both sides of the way and presses that drive the ball through, platforms to ride on, lanes through crates).
    The search is a generator, so that the page can run it in slices and never freezes.
 
-   Plan events: { t: steps after the snapshot, type: 'stroke' (raw) | 'pin' (x, y) | 'cut' | 'press' | 'erase' (id of the stroke) | 'unpin' (x, y) |
+   Plan events: { t: steps after the snapshot, type: 'stroke' (raw) | 'pin' (x, y) | 'cut' | 'press' | 'erase' (id of the stroke) | 'unpin' (x, y) | 'unrope' (i: which rope) |
    'swipe' (p, q: a short drag of the eraser that cuts a drawn rope; never over a drawing or a pin, which it would take along) }.
    Events of one step happen in list order, before that step is simulated. Before the start (world not running) everything at t = 0 is drawn first, then the run starts. */
 (function () {
 'use strict';
-var DP = window.DP, ctl = { deadline: Infinity, steps: 0, errors: [], why: [], limit: Infinity };         // deadline: when the current slice ends; steps: simulated steps so far, by their price (a budget that does not depend on the machine); errors: what went wrong in a job; why: why the bowl did not get to the star (the last search); limit: at how many steps the job that runs now is given up
+var DP = window.DP, ctl = { deadline: Infinity, turn: Infinity, steps: 0, errors: [], limit: Infinity };         // deadline: when the current slice ends; turn: when it is the turn of another way of searching; steps: simulated steps so far, by their price (a budget that does not depend on the machine); errors: what went wrong in a job; limit: at how many steps the job that runs now is given up
 function now() { return (window.performance || Date).now(); }
+function late() { return now() > Math.min(ctl.deadline, ctl.turn); }
 
 function line(x0, y0, x1, y1) {
   var n = Math.max(2, Math.round(Math.hypot(x1 - x0, y1 - y0) / 5)), pts = [];
@@ -27,9 +28,9 @@ var jobs = {};
 function tick(sim) { sim.step(); ctl.steps += price(sim); if (ctl.steps > ctl.limit) throw new Error('too dear'); }
 /* what the last step cost, in steps of a world without drawings. What makes a step dear are the extra looks of the physics engine at things that would pass through each other within the step (a loose plank
    that rocks on the ground, a line that is pressed against it): after each of them every contact is worked out again. The engine counts them per contact.
-   A drawn rope costs two steps per link. */
+   A drawn rope costs a third of a step per link. */
 function price(sim) {
-  var rope = sim.ropes.length ? sim.ropeSegCount() * 2 : 0; if (!sim.strokes.length) return 1 + rope;
+  var rope = sim.ropes.length ? sim.ropeSegCount() / 3 : 0; if (!sim.strokes.length) return 1 + rope;
   var extra = 0, n = 0;
   for (var c = sim.world.getContactList(); c; c = c.getNext()) { n++; extra += c.m_toiCount || 0; }
   return 1 + rope + extra * n / 8;
@@ -62,6 +63,17 @@ function* run(pool, lv, snap, name, args) {         // one job: from a worker wh
 }
 function hint(pool, list, f) {                      // tell the pool which jobs the loop that follows will ask for, in order; f(x) -> { S, name, args } is only called when a worker is free
   if (pool) pool.hint(list.map(function (x) { return function () { return f(x); }; }));
+}
+/* ways of searching that take turns: the simple one may go on for long without finding anything while the other one would have an answer at once, and the other way round. The first answer counts.
+   list: [{ go: function (over) -> the search, over(): its time is up; turns: ms of its first turn, of its second ...; ms, steps: what it gets altogether }] */
+function* inTurn(list) {
+  list.forEach(function (q) { q.used = q.price = 0; q.g = q.go(function () { return q.used + now() - q.t0 > q.ms || q.price + ctl.steps - q.s0 > q.steps; }); });
+  for (var round = 0; list.length; round++) for (var i = 0; i < list.length; i++) {
+    var q = list[i], end, r; q.t0 = now(); q.s0 = ctl.steps; end = list.length > 1 && round < q.turns.length ? q.t0 + q.turns[round] : Infinity;
+    for (;;) { ctl.turn = end; r = q.g.next(); ctl.turn = Infinity; if (r.done || now() > end) break; yield; }
+    if (r.done && r.value) return r.value; if (r.done) { list.splice(i--, 1); continue; } q.used += now() - q.t0; q.price += ctl.steps - q.s0; if (now() > ctl.deadline) yield;
+  }
+  return null;
 }
 function sync(gen) { ctl.deadline = Infinity; var r; do { r = gen.next(); } while (!r.done); return r.value; }
 
@@ -165,49 +177,81 @@ function* openDoors(lv, snap, ev) {                 // draw them and wait until 
 }
 
 /* ---- a tidy board ---- many drawings that lie about make every step of a search expensive, fall on the ball and are in the way.
-   all: false: only drawings that nothing holds, and only when there are more than three; true: every drawing and pin. What the ball lies on stays in any case.
-   -> { snap: the state without them, events: what takes them away (the eraser and the pin tool), last, was: highest id of a drawing without them and before } or null */
+   all: false: only drawings that nothing holds, and only when there are more than three; true: every drawing and pin. Drawn ropes go in any case: every step costs several times as much with one. What the ball lies on stays, unless that is the ground.
+   -> { snap: the state without them, one step later, events: what takes them away (the eraser and the pin tool), last, was: highest id of a drawing without them and before } or null */
 var LITTER = 3;
 function tidy(lv, snap, all) {
-  if (snap.strokes.length <= (all ? 0 : LITTER)) return null;
-  var sim = new DP.Sim(lv, snap), seen = [sim.ball], out = [], i; tick(sim);
-  for (i = 0; i < seen.length; i++) {                // everything that carries the ball: what it touches, what that touches ... and what it is joined to
+  var least = all ? 0 : LITTER; if (snap.strokes.length <= least && !drawnLinks(snap)) return null;
+  var sim = new DP.Sim(lv, snap), out = [], i; tick(sim);
+  function carries(b) { for (var ce = b.getContactList(); ce; ce = ce.next) if (ce.other === sim.ball && ce.contact.isTouching() && b.getPosition().y * DP.S > sim.by + 4) return true; return false; }
+  function stands(b) { for (var ce = b.getContactList(); ce; ce = ce.next) if (!ce.other.isDynamic() && ce.contact.isTouching()) return true; return false; }
+  var firm = (all || drawnLinks(snap) > 0) && DP.trackKit.scene(lv, snap).solid(snap.ball.x, snap.ball.y + DP.BALL_R, 9) < 3;        // it lies on the ground
+  function holds(b) { return !firm && carries(b) && !stands(b); }
+  sim.ropes.forEach(function (r, i) {                 // the ball hangs on the rope or on something that hangs on it? The last one first, because their numbers change
+    if (r.level || r.links.some(function (b) { if (!b) return false; for (var je = b.getJointList(); je; je = je.next) if (r.links.indexOf(je.other) < 0 && je.other.isDynamic() && holds(je.other)) return true; return holds(b); })) return;
+    out.unshift({ t: 0, type: 'unrope', i: i });
+  });
+  if (out.length) { sim = new DP.Sim(lv, snap); out.forEach(function (e) { sim.apply(e); }); tick(sim); }
+  var seen = [sim.ball];
+  for (i = 0; i < seen.length && !(all && firm); i++) {        // everything that carries the ball: what it touches, what that touches ... and what it is joined to
     for (var ce = seen[i].getContactList(); ce; ce = ce.next) if (ce.contact.isTouching() && ce.other.isDynamic() && seen.indexOf(ce.other) < 0) seen.push(ce.other);
     for (var je = seen[i].getJointList(); je; je = je.next) if (je.other.isDynamic() && seen.indexOf(je.other) < 0) seen.push(je.other);
   }
   var go = sim.strokes.filter(function (st) { return seen.indexOf(st.body) < 0 && (all || !sim.pinned(st)); }).map(function (st) { return st.id; }), is = function (id) { return go.indexOf(id) >= 0; };
-  if (go.length <= (all ? 0 : LITTER)) return null;
-  snap.pins.forEach(function (p) { if (p.type === 'peg' && !p.lks.length && p.sids.every(is) && (all || p.sids.length)) out.push({ t: 0, type: 'unpin', x: p.x, y: p.y }); });
+  if (go.length <= least) go = [];
+  if (!go.length && !out.length) return null;
+  if (go.length) snap.pins.forEach(function (p) { if (p.type === 'peg' && !p.lks.length && p.sids.every(is) && (all || p.sids.length)) out.push({ t: 0, type: 'unpin', x: p.x, y: p.y }); });
   go.forEach(function (id) { out.push({ t: 0, type: 'erase', id: id }); });
   sim = new DP.Sim(lv, snap); var was = sim.nextId; out.forEach(function (e) { sim.apply(e); });
-  var clean = sim.snapshot(); return { snap: clean, events: out, last: clean.strokes.reduce(function (m, s) { return Math.max(m, s.id); }, 0), was: was - 1 };
+  tick(sim); if (sim.wrong || sim.dead() || sim.next !== snap.next) return null; var clean = sim.snapshot(); return { snap: clean, events: out, last: clean.strokes.reduce(function (m, s) { return Math.max(m, s.id); }, 0), was: was - 1 };
 }
-/* a plan made for the tidy board as a plan for the real one: checked there, because the two worlds may differ in the last digits. When it comes out differently: tidy up only, the next plan starts from there */
-function* onBoard(lv, snap, clean, r) {
-  var ev = clean.events.concat(r.events.map(function (e) { return e.type === 'erase' && e.id > clean.last ? Object.assign({}, e, { id: e.id + clean.was - clean.last }) : e; }));
-  var f = yield* jobs.rollout(lv, snap, { events: ev, until: 'star', maxSteps: r.result.steps + 30 });
-  return f.ok ? { ok: true, kind: r.kind, events: ev, result: { ok: true, steps: f.steps, got: f.got } } : { ok: true, kind: 'tidy', events: clean.events, result: { ok: true, steps: 1, got: snap.next } };
+function jammed(lv, snap) {                            // are crates wedged in between drawings? Then every step costs as much as fifty others, and so does every try
+  if (!lv.dyn.length || !snap.strokes.length) return false; var sim = new DP.Sim(lv, snap), c0 = ctl.steps, i; for (i = 0; i < 12; i++) tick(sim); return (ctl.steps - c0) / 12 - drawnLinks(snap) / 3 > 8;
+}
+/* a plan made for the tidy board as a plan for the real one: checked there, because the two worlds may differ in the last digits. When it comes out differently: tidy up only, then the plan as it is */
+function* onBoard(lv, snap, clean, r, attempt) {
+  var ev = clean.events.concat(r.events.map(function (e) { return Object.assign({}, e, { t: e.t + 1 }, e.type === 'erase' && e.id > clean.last ? { id: e.id + clean.was - clean.last } : null); }));
+  var f = r.result.got > snap.next ? yield* jobs.rollout(lv, snap, { events: ev, until: 'star', maxSteps: r.result.steps + 31 }) : { ok: false };
+  if (f.ok) return { ok: true, kind: r.kind, events: ev, result: { ok: true, steps: f.steps, got: f.got } };
+  keep(lv, clean.snap, attempt, r); return { ok: true, kind: 'tidy', events: clean.events, result: { ok: true, steps: 1, got: snap.next } };
+}
+
+/* the passages once more from a board without any drawing: the old ones hold the ball at a place it does not get away from, or are in the way */
+function* bare(lv, snap, running, opts, over) {
+  var clean = tidy(lv, snap, true), r = clean && (yield* DP.pipe(lv, clean.snap, running, opts, over)); if (!r) return null;
+  r = yield* onBoard(lv, snap, clean, r, opts.attempt || 0); r.tidied = true; return r;
+}
+
+/* ---- plans in parts ---- A way of several legs is worked out from states that were taken down in between. Carried out in one go the ball can come out a hair beside them, and after a long wait that decides. So every leg becomes a plan of its own: the world is
+   built anew from the state at its beginning, exactly as in the search. What comes after the first leg is kept here until it is asked for */
+var parts = [];
+function state(snap) { return JSON.stringify(snap, function (k, v) { return k === 'color' || k === 'seed' || k === 'geom' ? undefined : v; }); }
+function keep(lv, snap, attempt, plan) { parts.push({ lv: lv, key: state(snap), attempt: attempt, plan: plan }); if (parts.length > 60) parts.shift(); }
+function kept(lv, snap, attempt) {
+  var mine = parts.filter(function (q) { return q.lv === lv && q.attempt === attempt; }); if (!mine.length) return null;
+  var k = state(snap), p = mine.filter(function (q) { return q.key === k; }).pop(); return p ? p.plan : null;
 }
 
 /* ---- the plan ---- */
-/* opts: pool, maxMs (default 20000), maxSteps (price of the simulated steps, instead of the time), attempt (how often a plan for this star has failed already), simple / ride / carry: false to leave a way out.
+/* opts: pool, maxMs (default 20000), maxSteps (price of the simulated steps, instead of the time), attempt (how often a plan for this star has failed already), simple / ride / pipe: false to leave a way out.
    -> { ok, events, kind, result: { steps, got }, final: does it reach the last star, ms }. The plan is over after result.steps steps; when it is not final, the page asks again there. */
 function* plan(lv, snap, running, opts) {
-  opts = opts || {};
-  var t0 = now(), s0 = ctl.steps, maxMs = opts.maxSteps ? Infinity : opts.maxMs || 20000, maxSteps = opts.maxSteps || Infinity, r = null, first = keys(lv, snap), clean = null, look = snap.ropes.some(function (q) { return !q.level; }) ? 0.05 : 0.2;        // look: share of the search for a track; every step is dear with drawn ropes, and the bowl needs the fewest of them
-  ctl.why = []; ctl.limit = Infinity;               // a search that was dropped may have left a limit
+  opts = opts || {}; var attempt = opts.attempt || 0, r = kept(lv, snap, attempt); if (r) return Object.assign({}, r, { ms: 0, steps: 0, final: r.result.got >= lv.stars.length });
+  var t0 = now(), s0 = ctl.steps, maxMs = opts.maxSteps ? Infinity : opts.maxMs || 20000, maxSteps = opts.maxSteps || Infinity, first = keys(lv, snap), clean = null;
+  ctl.limit = Infinity;               // a search that was dropped may have left a limit
   function share(part, most) { var t1 = now(), s1 = ctl.steps; return function () { return now() - t1 > maxMs * part || ctl.steps - s1 > maxSteps * (most || part); }; }      // of the budget, counted from now: whatever was spent before, every way gets its chance
-  if (opts.simple !== false && !(opts.attempt > 1) && lv.order.length < 3 && !snap.strokes.length) r = yield* simple(lv, snap, opts, share(0.12, 0.5), first);
+  if (opts.simple !== false && !(attempt > 1) && lv.order.length < 3 && !snap.strokes.length) r = yield* simple(lv, snap, opts, share(0.12, 0.5), first);
   if (!r && first.length) r = yield* openDoors(lv, snap, first);
   if (!r) {
-    clean = tidy(lv, snap, opts.attempt > 0);
-    var sn = clean ? clean.snap : snap;               // no long wait for a nicer way: lifting takes no time to plan
-    if (opts.ride !== false && DP.ride) r = yield* DP.ride(lv, sn, running, opts, share(look));
-    if (!r && opts.carry !== false && DP.carry) {
-      r = yield* DP.carry(lv, sn, running, opts, share(0.3));
-      if (!r && snap.strokes.length) { clean = tidy(lv, snap, true); if (clean) r = yield* DP.carry(lv, clean.snap, running, opts, share(0.3)); }
-    }
-    if (r && clean) r = yield* onBoard(lv, snap, clean, r);
+    clean = tidy(lv, snap, attempt > 0 || jammed(lv, snap));
+    var sn = clean ? clean.snap : snap;
+    var others = sn.strokes.some(function (q) { return !DP.trackKit.drawn[DP.trackKit.keyOf(q.geom)]; }), both = [], again = opts.pipe !== false && DP.pipe && !others && !attempt && snap.strokes.length;        // drawings of the player are still there: once more without them
+    if (opts.ride !== false && DP.ride) both.push({ go: function (over) { return DP.ride(lv, sn, running, opts, over); }, turns: [1000, 600], ms: maxMs * 0.2, steps: maxSteps * 0.2 });
+    if (opts.pipe !== false && DP.pipe) both.push({ go: function (over) { return DP.pipe(lv, sn, running, opts, over); }, turns: [1200, 2500], ms: maxMs * (others ? 0.5 : again ? 0.5 : 0.8), steps: maxSteps * (others ? 0.5 : again ? 0.5 : 0.8) });
+    if (again) both.push({ go: function (over) { return bare(lv, snap, running, opts, over); }, turns: [1200, 2500], ms: maxMs * 0.3, steps: maxSteps * 0.3 });
+    r = yield* inTurn(both);
+    if (!r && others && opts.pipe !== false && DP.pipe) { clean = tidy(lv, snap, true); if (clean) r = yield* DP.pipe(lv, clean.snap, running, opts, share(0.3)); }
+    if (r && clean && !r.tidied) r = yield* onBoard(lv, snap, clean, r, attempt);
   }
   r = r || { ok: false, events: [] }; r.ms = now() - t0; r.steps = ctl.steps - s0; r.final = r.ok && r.result.got >= lv.stars.length;
   return r;
@@ -216,11 +260,12 @@ function planSync(lv, snap, running, opts) { if (opts && opts.pool) throw new Er
 
 /* A job that throws (a drawing with impossible coordinates can upset the physics engine) counts as a try that failed: neither the search nor the page's workers may stop because of it.
    The same for a try that gets too dear (a ball wedged between a line and the ground can make every step cost 200 times as much): most cost 200 to 2000. Always at the same step, so a worker gives the same answer as the page */
-var DEAR = { ride: 10000, drift: 4000 };
+var DEAR = { ride: 10000, drift: 4000, pipe: 60000 };
+function drawnLinks(snap) { var n = 0; snap.ropes.forEach(function (r) { if (!r.level) r.links.forEach(function (b) { if (b) n++; }); }); return n; }
 function guarded(job, name) {
   return function* (lv, snap, a) {
-    var links = 0; snap.ropes.forEach(function (r) { if (!r.level) r.links.forEach(function (b) { if (b) links++; }); });
-    ctl.limit = DEAR[name] ? ctl.steps + DEAR[name] + links * 1400 : Infinity;
+    var links = drawnLinks(snap);
+    ctl.limit = DEAR[name] ? ctl.steps + DEAR[name] + links * 250 : Infinity;
     try { return yield* job(lv, snap, a); } catch (e) {
       var dear = ctl.steps > ctl.limit; if (!dear) ctl.errors.push(String(e && e.stack || e));
       return { ok: false, why: dear ? 'dear' : 'error', steps: 0, simSteps: DEAR[name] || 0, got: snap.next, bx: snap.ball.x, by: snap.ball.y, vx: 0, vy: 0, stars: [], presses: [], draw: [], path: [{ t: 0, x: snap.ball.x, y: snap.ball.y, vx: snap.ball.vx / DP.S, vy: snap.ball.vy / DP.S }] };
@@ -228,6 +273,6 @@ function guarded(job, name) {
   };
 }
 Object.assign(jobs, DP.jobs); Object.keys(jobs).forEach(function (k) { jobs[k] = guarded(jobs[k], k); });
-DP.jobs = jobs; DP.planKit = { ctl: ctl, now: now, tick: tick, run: run, hint: hint, line: line, poly: poly, box: box };
+DP.jobs = jobs; DP.planKit = { ctl: ctl, keep: keep, now: now, late: late, tick: tick, run: run, hint: hint, line: line, poly: poly, box: box };
 DP.plan = plan; DP.planSync = planSync; DP.planCtl = ctl; DP.planDur = dur; DP.runSync = sync; DP.line = line; DP.box = box; DP.ideas = ideas;
 })();

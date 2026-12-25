@@ -133,15 +133,18 @@ function free(lv, opt) {
         while (c !== g0 && guard++ < 9999) { var pr = prev[c]; if (pr < 0) return null; if (pos[c] && Math.hypot(pr % NX - c % NX, ((pr / NX) | 0) - ((c / NX) | 0)) > 1.5) jumps.push(raw.length); c = pr; raw.push([X0 + (c % NX) * C, Y0 + ((c / NX) | 0) * C]); }
         raw[raw.length - 1] = [to[0], to[1]];
         if (jumps.length) { raw.jumps = jumps; return raw; }
-        var out = [raw[0]], s = 0;                    // pull the staircase tight: straight pieces that keep (almost) the same distance as the cells they replace
+        var out = [raw[0]], s = 0, N = raw.length, D = new Float64Array(N), lows = new Float64Array(N), lowsEnd = new Float64Array(N), ends = new Uint8Array(N), m;       // pull the staircase tight: straight pieces that keep (almost) the same distance as the cells they replace
+        for (m = 0; m < N; m++) { D[m] = at(raw[m][0], raw[m][1]); ends[m] = atEnd(raw[m]) ? 1 : 0; }
         function atEnd(p) { return Math.hypot(p[0] - x, p[1] - y) < near || Math.hypot(p[0] - to[0], p[1] - to[1]) < near; }       // only there the way may come close to something (see ok)
+        function start(s) {                           // lows[e]: the least distance of the cells s..e (lowsEnd: with those near the two ends)
+          for (var lo = comfy, loEnd = comfy, m = s; m < N; m++) { if (ends[m]) loEnd = Math.min(loEnd, D[m]); else lo = Math.min(lo, D[m]); lows[m] = lo; lowsEnd[m] = Math.min(loEnd, lo); }
+        }
         function straight(s, e) {
-          var lo = comfy, loEnd = comfy, a = raw[s], b = raw[e], n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 6)), m, p;
-          for (m = s; m <= e; m++) if (atEnd(raw[m])) loEnd = Math.min(loEnd, at(raw[m][0], raw[m][1])); else lo = Math.min(lo, at(raw[m][0], raw[m][1]));
-          for (m = 0; m <= n; m++) { p = [a[0] + (b[0] - a[0]) * m / n, a[1] + (b[1] - a[1]) * m / n]; if (at(p[0], p[1]) < (atEnd(p) ? Math.min(loEnd, lo) : lo) - 2) return false; }
+          var lo = lows[e] - 2, loEnd = lowsEnd[e] - 2, a = raw[s], b = raw[e], n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 6)), m, x, y, v;
+          for (m = 0; m <= n; m++) { x = a[0] + (b[0] - a[0]) * m / n; y = a[1] + (b[1] - a[1]) * m / n; v = at(x, y); if (v < lo && (v < loEnd || !atEnd([x, y]))) return false; }
           return true;
         }
-        while (s < raw.length - 1) { var e = raw.length - 1; while (e > s + 1 && !straight(s, e)) e--; out.push(raw[e]); s = e; }
+        while (s < N - 1) { start(s); var e = N - 1; while (e > s + 1 && !straight(s, e)) e--; out.push(raw[e]); s = e; }
         return out;
       }
     };

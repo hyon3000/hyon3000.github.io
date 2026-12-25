@@ -29,23 +29,38 @@ function under(p, i, sg) { var d = dirAt(p, i, 1); return [p[i][0] - sg * d[1] *
 
 /* ---- the scene ---- what is solid now, where the ball can roll; the same for all tries for one star */
 var last = null;
-function scene(lv, snap) {
+/* A platform that moves slantwise sweeps a narrow band only. For ways and lines it stands there as a row of small boxes: the one box round its whole way would shut places it never comes to -> the level with such platforms */
+var sweptOf = null, sweptLv = null;
+function swept(lv) {
+  if (sweptOf === lv) return sweptLv; sweptOf = lv; sweptLv = lv; var list = [], slant = false;
+  (lv.movers || []).forEach(function (m) {
+    var n = Math.max(1, Math.round(Math.min(Math.abs(m.ax), Math.abs(m.ay)) / 6)); if (n > 1) slant = true;
+    for (var i = 0; i < n; i++) { var t = (2 * i + 1) / n - 1; list.push(n > 1 ? Object.assign({}, m, { cx: m.cx + m.ax * t, cy: m.cy + m.ay * t, ax: m.ax / n, ay: m.ay / n }) : m); }
+  });
+  if (slant) { sweptLv = Object.create(lv); sweptLv.movers = list; } return sweptLv;
+}
+function scene(lv, snap, bare) {                    // bare: crates and dominoes do not count (a line may be drawn right through them: they are light and give way); bare(p): only those do not count
   var key = snap.next + JSON.stringify(snap.props.map(function (p) { return [Math.round(p.x), Math.round(p.y), Math.round(p.a * 50)]; })) + (snap.gates ? JSON.stringify(snap.gates) : '');
-  if (last && last.lv === lv && last.key === key) return last;
-  var sim = new DP.Sim(lv, snap), F = DP.free(lv, { sim: sim, soft: [], throughPortals: true }), boxes = [], edges = [], COL = 50, REACH = 60, wide = lv.w || DP.W;
-  // the outline of the ground: [ax, ay, bx, by], sorted into columns; rock that ends somewhere has a lower side and ends, too
-  function rim(a, b, surface) { var e = [a[0], a[1], b[0], b[1], surface]; for (var k = Math.max(0, Math.floor((Math.min(a[0], b[0]) - REACH) / COL)); k <= Math.floor((Math.max(a[0], b[0]) + REACH) / COL); k++) (edges[k] = edges[k] || []).push(e); }
+  if (!bare && last && last.lv === lv && last.key === key) return last;
+  var sim = new DP.Sim(lv, snap), out = function (p) { return p.kind !== 'seesaw' && (typeof bare === 'function' ? bare(p) : !!bare); }; sim.props = sim.props.filter(function (p) { return !out(p); });
+  var F = DP.free(swept(lv), { sim: sim, soft: [], throughPortals: true }), boxes = [], edges = [], COL = 50, REACH = 60, wide = lv.w || DP.W, sc;
+  // the outline of the ground: [ax, ay, bx, by, is it the surface, lower side of the rock below it], sorted into columns; rock that ends somewhere has a lower side and ends, too
+  function rim(a, b, surface, low) { var e = [a[0], a[1], b[0], b[1], surface, low]; for (var k = Math.max(0, Math.floor((Math.min(a[0], b[0]) - REACH) / COL)); k <= Math.floor((Math.max(a[0], b[0]) + REACH) / COL); k++) (edges[k] = edges[k] || []).push(e); }
   lv.chains.forEach(function (c) {
-    var p = c.pts, i, n = p.length - 1; for (i = 0; i < n; i++) rim(p[i], p[i + 1], true); if (c.bottom == null) return;
+    var p = c.pts, i, n = p.length - 1; for (i = 0; i < n; i++) rim(p[i], p[i + 1], true, c.bottom == null ? Infinity : c.bottom); if (c.bottom == null) return;
     var l = [p[0][0], c.bottom], r = [p[n][0], c.bottom]; rim(l, r); if (Math.min(l[0], r[0]) > 1) rim(l[0] < r[0] ? p[0] : p[n], l[0] < r[0] ? l : r); if (Math.max(l[0], r[0]) < wide - 1) rim(l[0] < r[0] ? p[n] : p[0], l[0] < r[0] ? r : l);
   });
-  function box(cx, cy, hw, hh, a) { boxes.push({ x: cx, y: cy, hw: hw, hh: hh, c: Math.cos(a || 0), s: Math.sin(a || 0), r: Math.hypot(hw, hh) }); }
+  function box(cx, cy, hw, hh, a, moves) { boxes.push({ x: cx, y: cy, hw: hw, hh: hh, c: Math.cos(a || 0), s: Math.sin(a || 0), r: Math.hypot(hw, hh), moves: moves }); }
   lv.boxes.concat(lv.springs || []).forEach(function (b) { box(b.cx, b.cy, b.hw, b.hh, b.a); });
   (lv.gates || []).forEach(function (g, i) { if (!(sim.gates && sim.gates[i].open)) box(g.cx, g.cy, g.hw, g.hh); });
-  (lv.movers || []).forEach(function (m) { box(m.cx, m.cy, m.hw + Math.abs(m.ax), m.hh + Math.abs(m.ay)); });
-  sim.props.forEach(function (p) { var q = p.body.getPosition(); box(q.x * DP.S, q.y * DP.S, p.hw, p.hh, p.body.getAngle()); });
+  (swept(lv).movers || []).forEach(function (m) { box(m.cx, m.cy, m.hw + Math.abs(m.ax), m.hh + Math.abs(m.ay), 0, true); });
+  sim.props.forEach(function (p) { var q = p.body.getPosition(); box(q.x * DP.S, q.y * DP.S, p.hw, p.hh, p.body.getAngle(), true); });
+  function buried(x, y) {                           // really inside the ground (or the spikes)? The grid is too coarse for that: beside a steep wall it is wrong by up to a cell
+    var list = edges[Math.floor(x / COL)] || [], i, e; for (i = 0; i < list.length; i++) { e = list[i]; if (e[4] && y < e[5] && x >= Math.min(e[0], e[2]) && x <= Math.max(e[0], e[2]) && (e[0] === e[2] ? y >= Math.max(e[1], e[3]) : y >= e[1] + (e[3] - e[1]) * (x - e[0]) / (e[2] - e[0]))) return true; }
+    return lv.spikes.some(function (s) { return x > s.x0 - 4 && x < s.x1 + 4 && y > s.top - 4 && y < s.y + 4; });
+  }
   function solid(x, y, lim) {                       // exact distance to the nearest thing a drawn line must not touch, at most lim (<= REACH); negative inside
-    if (!isFinite(y)) return -1; var d = Math.min(lim, x, wide - x), near = F.at(x, y), i, q; if (near < -2) return near; if (near > lim + 8) return d;
+    if (!isFinite(y)) return -1; var d = Math.min(lim, x, wide - x), near = F.at(x, y), i, q; if (near < -2 && buried(x, y)) return near; if (near > lim + 8) return d;
     var list = edges[Math.floor(x / COL)] || [];
     for (i = 0; i < list.length; i++) { var e = list[i]; if (x < Math.max(e[0], e[2]) + d && x > Math.min(e[0], e[2]) - d && y < Math.max(e[1], e[3]) + d && y > Math.min(e[1], e[3]) - d) { var ex = e[2] - e[0], ey = e[3] - e[1], l2 = ex * ex + ey * ey, t = l2 < 1e-9 ? 0 : clamp(((x - e[0]) * ex + (y - e[1]) * ey) / l2, 0, 1); ex = x - e[0] - t * ex; ey = y - e[1] - t * ey; q = Math.sqrt(ex * ex + ey * ey); if (q < d) d = q; } }
     for (i = 0; i < boxes.length; i++) {
@@ -55,17 +70,22 @@ function scene(lv, snap) {
     for (i = 0; i < lv.rotors.length; i++) { var o = lv.rotors[i]; q = Math.hypot(x - o.cx, y - o.cy) - o.r - 5; if (q < d) d = q; }
     return d;
   }
-  function floor(x, y) {                            // height of the nearest ground or fixed block below (x, y) that the ball can roll on, or Infinity
+  function moving(x, y) {                           // distance to the nearest thing that moves or can be moved (a pin there would join a line to it instead of holding it)
+    var d = 1e9; boxes.forEach(function (b) { if (!b.moves) return; var dx = x - b.x, dy = y - b.y, u = Math.abs(dx * b.c + dy * b.s) - b.hw, v = Math.abs(dy * b.c - dx * b.s) - b.hh; d = Math.min(d, u <= 0 && v <= 0 ? Math.max(u, v) : Math.hypot(Math.max(u, 0), Math.max(v, 0))); });
+    lv.rotors.forEach(function (o) { d = Math.min(d, Math.hypot(x - o.cx, y - o.cy) - o.r); }); return d;
+  }
+  function floor(x, y) {                            // height of the nearest ground, fixed block or shut door below (x, y) that the ball can roll on, or Infinity
     var best = Infinity, i, list = edges[Math.floor(x / COL)] || [];
     function edge(ax, ay, bx, by) { if (ax > bx) { edge(bx, by, ax, ay); return; } if (x < ax || x > bx || bx - ax < 1 || Math.abs(by - ay) > 1.2 * (bx - ax)) return; var f = ay + (by - ay) * (x - ax) / (bx - ax); if (f >= y && f < best) best = f; }
     for (i = 0; i < list.length; i++) if (list[i][4]) edge(list[i][0], list[i][1], list[i][2], list[i][3]);
     lv.boxes.forEach(function (b) { if (Math.abs(x - b.cx) > b.hw + b.hh) return; var c = Math.cos(b.a), s = Math.sin(b.a); edge(b.cx - b.hw * c + b.hh * s, b.cy - b.hw * s - b.hh * c, b.cx + b.hw * c + b.hh * s, b.cy + b.hw * s - b.hh * c); });
+    (lv.gates || []).forEach(function (g, i) { if (!(sim.gates && sim.gates[i].open)) edge(g.cx - g.hw, g.cy - g.hh, g.cx + g.hw, g.cy - g.hh); });        // a trapdoor that is shut
     return best;
   }
   var fly = null, star = lv.stars[lv.order[snap.next]], known = {}, later = lv.stars.filter(function (z, i) { return z !== star && !snap.got[i]; });
-  last = { lv: lv, key: key, star: star, later: later, portals: lv.portals, F: F, solid: solid, floor: floor, fly: function (ball, most) { fly = fly || flights(last, lv, [star.x, star.y]); return fly(ball, most); },
-    flyish: function (b) { var k = Math.round(b.x / 4) + ',' + Math.round(b.y / 4) + ',' + Math.round(b.vx * 4) + ',' + Math.round(b.vy * 4) + ',' + Math.round(b.wait / 4); if (known[k] === undefined) known[k] = last.fly(b, 300); return known[k]; } };       // for a guess the flight from nearly the same state will do
-  return last;
+  sc = { lv: lv, key: key, star: star, later: later, portals: lv.portals, F: F, solid: solid, moving: moving, floor: floor, fly: function (ball, most) { fly = fly || flights(sc, lv, [star.x, star.y]); return fly(ball, most); },
+    flyish: function (b) { var k = Math.round(b.x / 4) + ',' + Math.round(b.y / 4) + ',' + Math.round(b.vx * 4) + ',' + Math.round(b.vy * 4) + ',' + Math.round(b.wait / 4); if (known[k] === undefined) known[k] = sc.fly(b, 300); return known[k]; } };       // for a guess the flight from nearly the same state will do
+  if (!bare) last = sc; return sc;
 }
 
 /* ---- which way ---- shortest ways to a point over the grid; every way is a row of legs. o.hug: price of a way close above the ground (1 = as in the air), o.comfy: distance that is kept if possible, o.turn, o.up: price of a turn and of a px of climbing */
@@ -223,7 +243,7 @@ function turner(sc, leg) {
   return p;
 }
 
-/* events that take away what is in the way of a line: drawings close to the path of the ball (its bowl, too) with their pegs, and pins where the line gets its own */
+/* events that take away what is in the way of a line: drawings close to the path of the ball with their pegs, and pins where the line gets its own */
 function clear(snap, before, at, path, pins) {
   var ev = [];
   snap.strokes.forEach(function (st) {
@@ -474,11 +494,10 @@ function* drift(lv, snap, a) {
 
 /* ---- the plan for one star ---- */
 var STYLES = [{ hug: 0.45, comfy: 30, turn: 300, up: 0.3 }, { hug: 1, comfy: 44, turn: 300, up: 0.3 }, { hug: 0.45, comfy: 30, turn: 120, up: 3 }], drawn = {};        // drawn: the lines this file has drawn; they are rubbed out when the next one is drawn
-var POOR = 13;                                      // a way that costs more than this is no better than lifting the ball
 function keyOf(geom) { return geom.ox.toFixed(2) + ',' + geom.oy.toFixed(2) + ',' + geom.loc.length; }
 function* plan(lv, snap, running, opts, over) {
   var kit = DP.planKit, pool = opts.pool, star = lv.stars[lv.order[snap.next]], sc = scene(lv, snap), field = [], todo = [], nodes = [], good = null, tried = 0, hope = 34, others = {}, skip = opts.attempt || 0;
-  for (var f = 0; f < STYLES.length; f++) { if (kit.now() > kit.ctl.deadline) yield; field.push(ways(sc, [star.x, star.y], STYLES[f])); }
+  for (var f = 0; f < STYLES.length; f++) { if (kit.late()) yield; field.push(ways(sc, [star.x, star.y], STYLES[f])); }
   snap.strokes.forEach(function (s) { others[s.id] = !drawn[keyOf(s.geom)]; });
   function rank(c) { return c.cost + c.way.fails * 0.15; }
   function* expand(node) {                          // every sensible ride from here: from the place where the ball is now, and from places it will come to by itself
@@ -492,7 +511,7 @@ function* plan(lv, snap, running, opts, over) {
     function later(f, args, least) { todo.push({ more: f, args: args, way: { fails: 0 }, cost: node.cost + least }); }       // worked out when nothing cheaper is left
   }
   function* all(node, before, p, ki, seen) {
-    for (var fi = 0; fi < field.length; fi++) { if (kit.now() > kit.ctl.deadline) yield; from(node, before, p, ki, fi, seen); }
+    for (var fi = 0; fi < field.length; fi++) { if (kit.late()) yield; from(node, before, p, ki, fi, seen); }
   }
   /* a short bent line that throws the ball to the star: only those from whose end a flight to it is possible */
   function* ramps(node, before, p) {
@@ -500,7 +519,7 @@ function* plan(lv, snap, running, opts, over) {
     for (var ri = 0; ri < 5 && found < 8; ri++) for (var sg = 1; sg >= -1; sg -= 2) {
       var back = sp > 1 ? p.vx * sg < 0 : side(lv.stars, snap.got, a[0]) !== sg, run = [40, 90, 150, 220, 300][ri];
       for (var th = 0; th < 7; th++) for (var ro = 80, hit = false; ro <= 130 && !hit; ro += 50) {
-        if (kit.now() > kit.ctl.deadline) yield;
+        if (kit.late()) yield;
         var A = [70, 50, 88, 104, 34, 120, 136][th] * Math.PI / 180, q = pipe(sc, a, sg, run, ro, A), v = 12, fl = null, slow; if (!q) continue;
         function shot(v) { return sc.fly({ x: q.end[0], y: q.end[1], vx: sg * Math.cos(A) * v, vy: -Math.sin(A) * v, wait: 5 }, 500); }
         fl = shot(12); if (!fl) continue; if (slow = shot(7)) { fl = slow; v = 7; } else if (slow = shot(9.5)) { fl = slow; v = 9.5; }
@@ -555,18 +574,18 @@ function* plan(lv, snap, running, opts, over) {
   var root = { snap: snap, t: 0, events: [], cost: 0, depth: 0, dull: {} }, cuts = snap.rope ? [0, 30, 60, 90] : [0];
   for (var ci = 0; ci < cuts.length; ci++) {
     var ev0 = snap.rope ? [{ t: cuts[ci], type: 'cut' }] : [], dr = yield* kit.run(pool, lv, snap, 'drift', { before: ev0, at: cuts[ci] }), sure = dr.star ? { steps: dr.star, presses: [], risk: 0 } : null;
-    for (var pi = 0; pi < dr.path.length && !sure; pi++) { var pp = dr.path[pi]; if (sc.solid(pp.x, pp.y, 30) < R + 3) continue; if (kit.now() > kit.ctl.deadline) yield; sure = sc.fly({ x: pp.x, y: pp.y, vx: pp.vx, vy: pp.vy, wait: 1 }, 400); if (sure) sure.steps += pp.t; }
+    for (var pi = 0; pi < dr.path.length && !sure; pi++) { var pp = dr.path[pi]; if (sc.solid(pp.x, pp.y, 30) < R + 3) continue; if (kit.late()) yield; sure = sc.fly({ x: pp.x, y: pp.y, vx: pp.vx, vy: pp.vy, wait: 1 }, 400); if (sure) sure.steps += pp.t; }
     todo.push({ kind: 'press', node: root, way: { fails: 0 }, own: 0.1, cost: 0.1 + cuts[ci] / 400 + (sure ? sure.presses.length * 0.25 + sure.steps / 400 + sure.risk * 1.5 : 2.4), args: { before: ev0, at: 0, from: 0, max: 700, v: 5, air: true, goal: null, path: null, guess: { ok: !!sure, why: 'press', steps: sure ? sure.steps : 0 } } });
   }
   yield* expand(root);
   while (todo.length && !over()) {
     todo.sort(function (p, q) { return rank(p) - rank(q); });
     var c = todo.shift(); if (c.more) { if (good && good.cost < rank(c)) break; yield* c.more.apply(null, c.args); continue; }
-    if (kit.now() > kit.ctl.deadline) yield;        // many candidates may turn out to have no room, one after the other
+    if (kit.late()) yield;        // many candidates may turn out to have no room, one after the other
     if (!prepare(c)) continue; if (c.next != null) { c.cost = c.next; c.next = null; todo.push(c); continue; }
     if (good && (tried > good.first + 6 || good.cost - 0.1 < rank(c) + Math.min(good.cost - good.prior, 1.2) * 0.8)) break;
     if (pool) kit.hint(pool, [c].concat(todo.slice(0, 14).filter(function (q) { return !q.more && (q.args.path || !q.args.leg || kit.now() < kit.ctl.deadline) && prepare(q); })), job);
-    tried++; if (!good && (hope <= 0 || rank(c) > POOR)) break; var r = yield* kit.run(pool, lv, snap, 'ride', c.args);
+    tried++; if (!good && hope <= 0) break; var r = yield* kit.run(pool, lv, snap, 'ride', c.args);
     hope -= r.simSteps ? 1 : 0.4;
     if (!r.ok) { var e = Math.round(r.bx / 4) + ',' + Math.round(r.by / 4) + r.why; c.way.fails += c.way[e] ? 4 : 1; c.way[e] = 1; continue; }
     var events = c.args.before.concat(r.draw, r.presses.map(function (t) { return { t: t, type: 'press' }; })), cost = c.node.cost + (c.args.leg && !r.len ? 0.2 : c.own) + r.len / 600 + r.presses.length * 0.25 + (r.steps - c.node.t) / 400 + r.risk * 1.5;
@@ -584,4 +603,5 @@ function* plan(lv, snap, running, opts, over) {
 }
 DP.jobs = DP.jobs || {}; DP.jobs.ride = ride; DP.jobs.drift = drift;
 DP.ride = plan;
+DP.trackKit = { scene: scene, swept: swept, corners: corners, side: side, rub: rub, loose: loose, turner: turner, drawn: drawn, keyOf: keyOf };
 })();

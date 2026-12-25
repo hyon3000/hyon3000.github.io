@@ -350,7 +350,14 @@ function wrong(lv) {
     if (way < (i ? 100 : 170)) return 'star ' + (i + 1) + ' too near';
     from = [s.x, s.y];
   }
-  return null;
+  return lv.link === 'portal' && !awayFrom(lv) ? 'no way out of the portal' : null;
+}
+/* the portal between two storeys stands wherever the upper scene begins: can the ball get away from it, to the next star or into another portal? What comes within 22 px goes back down at once */
+function awayFrom(lv) {
+  var p = lv.portals[lv.portals.length - 1].b, n = lv.scenes[0].stars, s = lv.stars[lv.order[n]], goals = [[s.x, s.y]];
+  lv.portals.slice(0, -1).forEach(function (q) { [q.a, q.b].forEach(function (e) { goals.push([e.x + e.nx * 30, e.y]); }); });
+  var field = DP.free(opened(lv), { next: n }).field([p.x + p.nx * 30, p.y], { near: 14 });
+  return goals.some(function (g) { return isFinite(wayFrom(field, g)); });
 }
 
 /* ---- big maps ---- from level 16 on a map can be larger than one screen: two or three scenes side by side (long) or two on top of each other (tall: a climb or a descent through a shaft at one side).

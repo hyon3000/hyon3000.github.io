@@ -4,7 +4,7 @@
 'use strict';
 var KO = /^ko/i.test(navigator.language || 'ko'), TOUCH = !!window.matchMedia && matchMedia('(pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches;
 var TX = KO ? {
-  title: '두들', level: '레벨', seed: '시드', best: '최고', draw: '그리기', erase: '지우기/자르기', undo: '되돌리기', restart: '다시', start: '시작', ckptBack: '공을 잃어서 마지막 별을 먹은 시점으로 되돌렸어요(그 뒤에 그린 것은 사라져요). 고친 뒤 시작(스페이스)을 누르세요.', starsReset: '공을 잃어서 별을 처음부터 다시 먹어야 해요',  pick: '레벨 선택', prevL: '이전 레벨', nextL: '다음 레벨', locked: '아직 열리지 않은 레벨',  ropeLong: '밧줄이 너무 깁니다(최대 120마디, 약 1000px).',  rope: '밧줄', hintRopeTool: '밧줄: 선을 그리면 그린 선의 길이 그대로, 그린 모양 그대로 밧줄이 놓입니다. 끝이 그린 물체나 땅/벽 위면 거기에 매달리고, 빈 곳이면 늘어집니다. 지우기 모드로 가로질러 끌어 끊습니다.',  ouch: '앗! 가시에 찔렸어요. 잠시 뒤 처음 자리로 돌아갑니다.',  wrong: '순서가 틀렸어요',  pin: '핀', hintBoost: '공을 누르면 속도가 붙습니다.', hintPin: '핀: 빈 곳(배경)을 누르면 그 자리에 고정된 핀이 되고, 거기 겹쳐 그리는 것들은 핀을 축으로 회전합니다. 물체/밧줄 위에 꽂으면 배경에는 고정되지 않고, 그 위에 이어서 그리는 것과 서로 연결됩니다. 핀을 다시 누르거나 지우기/자르기 모드로 지우면 빠집니다.', pin: '핀', hintPin: '핀: 빈 곳(배경)을 누르면 그 자리에 고정된 핀이 되고, 거기 겹쳐 그리는 것들은 핀을 축으로 회전합니다. 물체/밧줄 위에 꽂으면 배경에는 고정되지 않고, 그 위에 이어서 그리는 것과 서로 연결됩니다. 핀을 다시 누르거나 지우기 모드로 지우면 빠집니다.',
+  title: '두들', level: '레벨', seed: '시드', best: '최고', draw: '그리기', erase: '지우기/자르기', undo: '되돌리기', restart: '다시', start: '시작', ckptBack: '공을 잃어서 마지막 별을 먹은 시점으로 되돌렸어요(그 뒤에 그린 것은 사라져요). 고친 뒤 시작(스페이스)을 누르세요.', starsReset: '공을 잃어서 별을 처음부터 다시 먹어야 해요',  pick: '레벨 선택', prevL: '이전 레벨', nextL: '다음 레벨', locked: '아직 열리지 않은 레벨',  ropeFull: '밧줄이 너무 많아서 이 밧줄은 걸지 못했어요. 안 쓰는 밧줄을 지운 뒤 다시 그려 주세요.',  rope: '밧줄', hintRopeTool: '밧줄: 선을 그리면 그린 선의 길이 그대로, 그린 모양 그대로 밧줄이 놓입니다. 끝이 그린 물체나 땅/벽 위면 거기에 매달리고, 빈 곳이면 늘어집니다. 지우기 모드로 가로질러 끌어 끊습니다.',  ouch: '앗! 가시에 찔렸어요. 잠시 뒤 처음 자리로 돌아갑니다.',  wrong: '순서가 틀렸어요',  pin: '핀', hintBoost: '공을 누르면 속도가 붙습니다.', hintPin: '핀: 빈 곳(배경)을 누르면 그 자리에 고정된 핀이 되고, 거기 겹쳐 그리는 것들은 핀을 축으로 회전합니다. 물체/밧줄 위에 꽂으면 배경에는 고정되지 않고, 그 위에 이어서 그리는 것과 서로 연결됩니다. 핀을 다시 누르거나 지우기/자르기 모드로 지우면 빠집니다.', pin: '핀', hintPin: '핀: 빈 곳(배경)을 누르면 그 자리에 고정된 핀이 되고, 거기 겹쳐 그리는 것들은 핀을 축으로 회전합니다. 물체/밧줄 위에 꽂으면 배경에는 고정되지 않고, 그 위에 이어서 그리는 것과 서로 연결됩니다. 핀을 다시 누르거나 지우기 모드로 지우면 빠집니다.',
   hint0: '끌어서 그리면 물체가 됩니다. 공을 모든 별에 닿게 하세요. 다 그렸으면 Space(시작).',
   hintRope: ' 밧줄은 지우기/자르기 모드(또는 오른쪽 버튼 드래그)로 가로질러 쓸어서 끊습니다.',
   hintBig: TOUCH ? ' 이 레벨은 화면보다 커요. 구석의 작은 지도를 눌러 둘러보세요.' : ' 이 레벨은 화면보다 커요. 마우스 휠, 방향키, 구석의 작은 지도로 둘러보세요.',
@@ -15,7 +15,7 @@ var TX = KO ? {
   thinkingOf: function (n) { return '별 ' + n + '까지 가는 길을 찾는 중...'; }, autoOf: function (n, all) { return '자동으로 푸는 중... (별 ' + n + ' / ' + all + ')'; },
   hintStarOf: function (n) { return '힌트: 별 ' + n + '까지 왔어요. 게임은 잠깐 멈춰 있어요. 이어서 하려면 시작(스페이스)이나 공을 누르세요. F4를 다시 누르면 다음 별까지 보여 줍니다.'; }, hintDoor: '힌트: 문이 열렸어요. 게임은 잠깐 멈춰 있어요. 이어서 하려면 시작(스페이스)이나 공을 누르세요. F4를 다시 누르면 다음 단계를 보여 줍니다.', hintWatch: '힌트: 공이 가는 중이에요. 잠시 지켜보세요.', hintFail: '힌트대로 되지 않았어요. 다시 누르면 다른 방법을 찾아볼게요.'
 } : {
-  title: 'Doodle', level: 'Level', seed: 'Seed', best: 'Best', draw: 'Draw', erase: 'Erase / Cut', undo: 'Undo', restart: 'Restart', start: 'Start', ckptBack: 'Ball lost - the board went back to your last star (anything drawn afterwards is gone). Fix your build, then press Start (Space).', starsReset: 'Ball lost - collect the stars again',  pick: 'Choose a level', prevL: 'Previous level', nextL: 'Next level', locked: 'Not unlocked yet',  ropeLong: 'That rope is too long (at most 120 segments, about 1000 px).',  rope: 'Rope', hintRopeTool: 'Rope: draw a line - the rope is exactly as long as the line you draw and starts in that shape. An end over a drawn object or the ground/walls is attached there; over empty space it hangs free. Drag across it in Erase mode to cut it.',  ouch: 'Ouch! Spiked. The ball returns to its start in a moment.',  wrong: 'Wrong order',  pin: 'Pin', hintBoost: 'Press on the ball to give it a push.', hintPin: 'Pin: on empty background it is fixed in place, and anything drawn over it rotates around it. On an object or rope it is NOT fixed to the background - it joins that object with whatever you draw over it next. Click a pin again, or use Erase mode, to remove it.', pin: 'Pin', hintPin: 'Pin: on empty background it is fixed in place, and anything drawn over it rotates around it. On an object or rope it is NOT fixed to the background - it joins that object with whatever you draw over it next. Click a pin again, or use Erase mode, to remove it.',
+  title: 'Doodle', level: 'Level', seed: 'Seed', best: 'Best', draw: 'Draw', erase: 'Erase / Cut', undo: 'Undo', restart: 'Restart', start: 'Start', ckptBack: 'Ball lost - the board went back to your last star (anything drawn afterwards is gone). Fix your build, then press Start (Space).', starsReset: 'Ball lost - collect the stars again',  pick: 'Choose a level', prevL: 'Previous level', nextL: 'Next level', locked: 'Not unlocked yet',  ropeFull: 'There are too many ropes, so this one was not hung. Erase one you no longer need, then draw it again.',  rope: 'Rope', hintRopeTool: 'Rope: draw a line - the rope is exactly as long as the line you draw and starts in that shape. An end over a drawn object or the ground/walls is attached there; over empty space it hangs free. Drag across it in Erase mode to cut it.',  ouch: 'Ouch! Spiked. The ball returns to its start in a moment.',  wrong: 'Wrong order',  pin: 'Pin', hintBoost: 'Press on the ball to give it a push.', hintPin: 'Pin: on empty background it is fixed in place, and anything drawn over it rotates around it. On an object or rope it is NOT fixed to the background - it joins that object with whatever you draw over it next. Click a pin again, or use Erase mode, to remove it.', pin: 'Pin', hintPin: 'Pin: on empty background it is fixed in place, and anything drawn over it rotates around it. On an object or rope it is NOT fixed to the background - it joins that object with whatever you draw over it next. Click a pin again, or use Erase mode, to remove it.',
   hint0: 'Drag to draw - drawings become solid objects. Make the ball touch every star. When ready press Space (start).',
   hintRope: ' Cut the rope in Erase / Cut mode (or right-button drag) by swiping across it.',
   hintBig: TOUCH ? ' This level is bigger than the screen: press the small map in the corner to look around.' : ' This level is bigger than the screen: look around with the mouse wheel, the arrow keys or the small map in the corner.',
@@ -44,7 +44,6 @@ function mulberry32(a) { return DP.mulberry32(a); }
    everything happens exactly as predicted; a plan ends after plan.result.steps steps, then the next one is asked for.
    phase: idle -> planning -> draw <-> run -> idle -> ...; hold = a hint has shown one step of the plan and waits for the next press. */
 var auto = { on: false, hint: false, phase: 'idle', board: null, gen: null, plan: null, i: 0, base: 0, pen: null, color: null, shown: 0, pins: 0, exec: false, fails: {}, restarts: 0, doors: 0, ahead: null, next: null, wait: 0, pause: 0, shows: false };
-var QUICK = { color: '#f3a712', seed: 903 };      // strokes drawn anew at every step (the bowl that lifts the ball) always look the same
 var pool = null;                                 // planpool.js: workers for the search (null / dead -> the search runs here)
 try { pool = DP.makePool ? DP.makePool() : null; } catch (e) {}
 if (pool) pool.onresult = function () { if (!manual) think(); };
@@ -89,7 +88,7 @@ function startPlan(res) {
   if (!auto.ahead && pool) pool.cancel();
   if (!res.ok) { noPlan(); return; }
   loadBoard(auto.board); auto.gen = auto.next = null; auto.plan = res; auto.i = 0; auto.base = sim.simT; auto.shown = auto.pins = 0; auto.phase = 'draw';
-  auto.color = res.kind === 'simple' ? null : res.kind === 'carry' ? QUICK.color : COLORS[colorIdx++ % COLORS.length];      // the pieces of one track look like one drawing
+  auto.color = res.kind === 'simple' ? null : COLORS[colorIdx++ % COLORS.length];      // the pieces of one track look like one drawing
   if (!res.final && !(auto.ahead && (auto.ahead.gen || auto.ahead.list.length))) auto.ahead = lookAhead(res, auto.board.snap, auto.on ? 2 * sim.stars.length : 1);
   if (auto.on) setStatus(solving()); else if (running) setStatus(TX.hintRunMsg);
 }
@@ -109,27 +108,28 @@ function lookAhead(p, snap, stars) {
   return a;
 }
 function noSolution(text) { var was = auto.on; auto.on = auto.hint = false; dropPlan(); setStatus(text || TX.nosol); if (was) markAuto(false); }
+var AGAIN = 3;                                     // so often F3 starts a level from the beginning when it got stuck. Hardly ever more than once, but every go is different
 function countFail() { return auto.fails[sim.next] = (auto.fails[sim.next] || 0) + 1; }      // per star; the search tries something else then
-function noPlan() {                              // nothing found from here: F3 tries once more from the beginning of the level
+function noPlan() {                              // nothing found from here: F3 lets the ball roll on for a moment and looks again, then it starts the level from the beginning
   countFail();
   var fresh = !running && !ckpt && !sim.strokes.length && !sim.pins.length && !sim.ropes.some(function (r) { return !r.level; });
-  if (auto.on && running && auto.fails[sim.next] < 2) { dropPlan(); auto.pause = 50; return; }                    // the ball may only be at an awkward place just now: let it move on and try something else
-  if (auto.on && !fresh && !auto.restarts) { auto.restarts = 1; restartLevel(true); } else noSolution(!fresh && auto.hint ? TX.nosolHere : TX.nosol);
+  if (auto.on && auto.fails[sim.next] % 2) { dropPlan(); auto.exec = true; startSim(); auto.exec = false; setStatus(solving()); auto.pause = 50; return; }        // the ball may only be at an awkward place just now: let it move on and try something else
+  if (auto.on && auto.restarts < AGAIN) { auto.restarts++; restartLevel(true); } else noSolution(!fresh && auto.hint ? TX.nosolHere : TX.nosol);
 }
 function planFailed() {                          // ball lost, wrong star, or the plan came to nothing: another try from where the ball is now, after three of them once from the beginning
   var n = countFail(); dropPlan();
   if (!auto.on) { auto.hint = false; setStatus(TX.hintFail); return; }
   if (n % 3) return;
-  if (auto.restarts++) noSolution(); else restartLevel(true);
+  if (auto.restarts++ >= AGAIN) noSolution(); else restartLevel(true);
 }
 function planOver() {                            // all steps done
   var p = auto.plan, before = auto.board.snap.next;
-  auto.doors = sim.next > before ? 0 : auto.doors + 1;                                // plans that only prepare something (a door) must come to an end too
-  if (sim.next < p.result.got || auto.doors > 8) { auto.doors = 0; planFailed(); return; }
+  auto.doors = sim.next > before ? 0 : auto.doors + 1;                                // plans that only prepare something (a door, a ride on a platform) must come to an end too
+  if (sim.next < p.result.got || auto.doors > 12) { auto.doors = 0; planFailed(); return; }
   auto.phase = 'idle'; auto.board = auto.plan = null;                                 // not dropPlan: the search for the next plan may be under way already
   if (auto.on && !sim.won) { beginPlan(); return; }                                   // at once: one more step of the world, and the plan that is ready would not fit any more
   if (auto.hint) {
-    if (!sim.won) { running = false; auto.shows = true; updateHud(); if (p.kind === 'tidy') return; setStatus(sim.next === before ? TX.hintDoor : TX.hintStarOf(sim.next)); }      // a star, or only an open door: the world waits, as after a lost ball: otherwise the ball rolls on while the player reads. Tidying up is no step to look at: the hint goes on from there
+    if (!sim.won) { running = false; auto.shows = true; updateHud(); if (p.kind === 'tidy' || p.kind === 'pipe' && sim.next === before) return; setStatus(sim.next === before ? TX.hintDoor : TX.hintStarOf(sim.next)); }      // a star, or only an open door: the world waits, as after a lost ball: otherwise the ball rolls on while the player reads. Tidying up is no step to look at: the hint goes on from there
     auto.hint = false;
   }
 }
@@ -144,16 +144,16 @@ function playPlan() {                            // everything that is due befor
       auto.exec = true; startSim(); auto.exec = false; setStatus(auto.on ? solving() : TX.hintRunMsg); continue;
     }
     if (!e) { auto.phase = 'run'; return; }
-    if ((e.type === 'swipe' || (e.type === 'stroke' && (!e.quick || e.pen))) && !penDown(e, ev, t)) { auto.phase = 'draw'; return; }
+    if ((e.type === 'swipe' || e.type === 'stroke') && !penDown(e, ev, t)) { auto.phase = 'draw'; return; }
     playEvent(e); auto.i++;
-    if (!running) { if (!/^(erase|unpin|swipe)$/.test(e.type)) auto.shown++; if (e.type === 'pin') auto.pins++; if (auto.hint && e.type === 'stroke' && p.kind !== 'door') { showStep(); return; } }
+    if (!running) { if (!/^(erase|unpin|unrope|swipe)$/.test(e.type)) auto.shown++; if (e.type === 'pin') auto.pins++; if (auto.hint && e.type === 'stroke' && p.kind !== 'door') { showStep(); return; } }
   }
 }
 function showStep() { setStatus(auto.pins ? TX.hintPinned : TX.hintShown); auto.hint = false; auto.shown = auto.pins = 0; auto.phase = 'hold'; }
 function penDown(e, ev, t) {                     // moves the pen along the stroke; true when it is complete. Unhurried before the start, quick in the middle of a run
   if (!auto.pen && e.type === 'swipe') auto.pen = { raw: [e.p, e.q], n: 0, N: running ? 4 : 8, box: boxOf([e.p, e.q]), late: 0, erase: true };      // the eraser: a short move through a rope
   if (!auto.pen) {
-    var n = 0, len = DP.pathLen(e.raw); for (var i = auto.i; i < ev.length && ev[i].t <= t; i++) if (ev[i].type === 'stroke' && !ev[i].quick) n++;
+    var n = 0, len = DP.pathLen(e.raw); for (var i = auto.i; i < ev.length && ev[i].t <= t; i++) if (ev[i].type === 'stroke') n++;
     auto.pen = { raw: e.raw, n: 0, N: running ? Math.max(6, Math.min(24, len / 16) * Math.min(1, 5 / n)) : Math.max(12, DP.planDur(e.raw) * Math.min(1, 5 / n)), box: boxOf(e.raw), late: 0 };
   }
   var c = auto.pen; if (!c.n && c.late++ < 45 && !view.sees(c.box)) return false;                                  // the view comes along first
@@ -165,10 +165,11 @@ function penDown(e, ev, t) {                     // moves the pen along the stro
 function boxOf(pts) { var b = [1e9, 1e9, -1e9, -1e9]; pts.forEach(function (p) { b[0] = Math.min(b[0], p[0]); b[1] = Math.min(b[1], p[1]); b[2] = Math.max(b[2], p[0]); b[3] = Math.max(b[3], p[1]); }); return b; }
 function playEvent(e) {
   auto.exec = true;
-  if (e.type === 'stroke') addStroke(e.raw, e.quick);
+  if (e.type === 'stroke') addStroke(e.raw);
   else if (e.type === 'pin') pinAt(e.x, e.y);
   else if (e.type === 'unpin') takePin(sim.nearestPin(e.x, e.y, 1));
   else if (e.type === 'erase') eraseStroke(sim.strokes.filter(function (q) { return q.id === e.id; })[0]);
+  else if (e.type === 'unrope') sim.apply(e);
   else if (e.type === 'swipe') cutSwipe(e.p, e.q);
   else if (e.type === 'cut') { cutLevelRope(); if (auto.hint) setStatus(TX.hintCutMsg); }
   else if (e.type === 'press') boostBall();
@@ -233,8 +234,8 @@ function pickerOpen() { return $('picker').style.display === 'flex'; }
 function closePicker() { var b = $('picker'); if (b) b.style.display = 'none'; }
 function togglePicker() { if (pickerOpen()) closePicker(); else openPicker(); }
 function startSim() { if (running || won) return; running = true; auto.shows = false; view.back(); updateHud(); setStatus(TX.hintRun); userChanged(); }
-function addStroke(raw, quick) {
-  var st = sim.addStroke(raw, quick ? QUICK : { color: auto.exec && auto.color || COLORS[colorIdx++ % COLORS.length], seed: (Math.random() * 1e9) | 0 });
+function addStroke(raw) {
+  var st = sim.addStroke(raw, { color: auto.exec && auto.color || COLORS[colorIdx++ % COLORS.length], seed: (Math.random() * 1e9) | 0 });
   if (!st) return null;
   if (sim.events.indexOf('toomany') >= 0) { sim.events = []; setStatus(TX.tooMany); }
   remember({ t: 'stroke', st: st }); userChanged();
@@ -311,9 +312,9 @@ function eraseAt(x, y) {                         // a tap in erase mode: erase a
   if (hits.length) { var h = hits[hits.length - 1]; sim.cutLink(h.rec, h.k); swipeFx = { p: [x - 14, y - 6], q: [x + 14, y + 6], life: 1 }; if (h.rec.level) startSim(); userChanged(); return true; }
   return false;
 }
-function cutLevelRope() {                        // the solver's cut: a short swipe across the middle of the rope
+function cutLevelRope() {                        // the solver's cut: a short swipe across the rope, right at the ball (as Sim.cutRope does it)
   var rec = sim.rope; if (!rec) return;
-  var e = sim.linkEnds(rec.links[Math.floor(rec.links.length / 2)]), mx = (e[0][0] + e[1][0]) / 2, my = (e[0][1] + e[1][1]) / 2, dx = e[1][0] - e[0][0], dy = e[1][1] - e[0][1], l = Math.hypot(dx, dy) || 1, nx = -dy / l * 26, ny = dx / l * 26;
+  var e = sim.linkEnds(rec.links[rec.links.length - 1]), mx = (e[0][0] + e[1][0]) / 2, my = (e[0][1] + e[1][1]) / 2, dx = e[1][0] - e[0][0], dy = e[1][1] - e[0][1], l = Math.hypot(dx, dy) || 1, nx = -dy / l * 26, ny = dx / l * 26;
   sim.cutRope(); swipeFx = { p: [mx - nx, my - ny], q: [mx + nx, my + ny], life: 1 }; burst(mx, my, 8);
 }
 function eraseSweep(p, q) {                      // a drag in erase mode: erase everything the path touches and cut every rope it crosses
@@ -462,15 +463,21 @@ function drawBall(c, t) {
   c.lineWidth = 1.8; c.beginPath(); c.arc(lx * 0.6, 2.5, 4, 0.25, Math.PI - 0.25); c.stroke();
   c.restore(); c.globalAlpha = 1;
 }
+function ropeLine(c, rec) {                       // one line through all hinges, up to where the rope is cut
+  var last = null; c.beginPath();
+  rec.links.concat(null).forEach(function (b) {
+    if (!b) { if (last) c.lineTo(last[0], last[1]); last = null; return; }
+    var e = sim.linkEnds(b); if (last) c.lineTo((last[0] + e[0][0]) / 2, (last[1] + e[0][1]) / 2); else c.moveTo(e[0][0], e[0][1]); last = e[1];
+  });
+}
 function drawRope(c) {
   sim.ropes.forEach(function (rec) {
     var lv = rec.level;
     c.lineCap = 'round'; c.lineJoin = 'round';
     for (var pass = 0; pass < 2; pass++) {
-      c.beginPath();
-      rec.links.forEach(function (b) { if (!b) return; var e = sim.linkEnds(b); c.moveTo(e[0][0], e[0][1]); c.lineTo(e[1][0], e[1][1]); });
+      ropeLine(c, rec);
       if (pass === 0) { c.strokeStyle = lv ? '#8a6a43' : '#a0703c'; c.lineWidth = 4.6; c.globalAlpha = 1; c.stroke(); }
-      else { c.setLineDash([4, 4]); c.strokeStyle = '#ecd9ae'; c.lineWidth = 2; c.stroke(); c.setLineDash([]); }
+      else { c.setLineDash([8, 4]); c.lineDashOffset = 4; c.strokeStyle = '#ecd9ae'; c.lineWidth = 2; c.stroke(); c.setLineDash([]); c.lineDashOffset = 0; }
     }
     if (!lv) [['attA', 0], ['attB', rec.spec.P.length - 1]].forEach(function (q) {
       var att = rec[q[0]]; if (!att || (att.kind === 'stroke' && sim.strokes.indexOf(att.st) < 0) || (att.kind === 'peg' && sim.pins.indexOf(att.pin) < 0)) return; var pt = sim.attachWorld(att, rec.spec.P[q[1]]);
@@ -504,9 +511,6 @@ function drawPortals(c, t) {
 function drawPin(c, p) {
   var pp = sim.pinPos(p), hinge = p.type === 'hinge';
   c.save(); c.translate(pp[0], pp[1]);
-  if (p.sts.length && p.sts.every(function (st) { return st.seed === QUICK.seed; })) {      // holds only the bowl that carries the ball: a small nail, no pin head dancing along
-    c.beginPath(); c.arc(0, 0, 3, 0, 6.3); c.fillStyle = '#f9f5ea'; c.fill(); c.lineWidth = 1.8; c.strokeStyle = INK; c.stroke(); c.restore(); return;
-  }
   if (p.type === 'peg') { c.beginPath(); c.arc(0, 0, 5.5, 0, 6.3); c.fillStyle = '#c9ced8'; c.fill(); c.lineWidth = 2; c.strokeStyle = INK; c.stroke(); } c.lineCap = 'round'; c.lineJoin = 'round';
   c.beginPath(); c.moveTo(0, 0); c.lineTo(-3, -9); c.strokeStyle = INK; c.lineWidth = 2.4; c.stroke();
   c.beginPath(); c.arc(-4.5, -13, 7, 0, 6.3); c.fillStyle = hinge ? '#17a398' : '#ef476f'; c.globalAlpha = 1; c.fill(); c.lineWidth = 2.4; c.strokeStyle = INK; c.stroke();
@@ -862,7 +866,7 @@ function initInput() {
     if (drawing.erase) { drawing = null; preview = null; return; }
     if (e.pointerId !== drawing.id) return;
     var d = drawing; drawing = null; preview = null;
-    if (d.rope) { var B = toWorld(e), attB = attachAt(B[0], B[1]); if (d.attA && d.attA.snap) d.pts[0] = d.attA.snap.slice(); d.pts.push(attB && attB.snap ? attB.snap.slice() : B); var r = sim.addRopePath(d.pts, d.attA, attB); if (!r && DP.pathLen(d.pts) >= 14) setStatus(TX.ropeLong); if (r) { remember({ t: 'rope', rope: r }); if (sim.events.indexOf('toomanyropes') >= 0) sim.events = []; userChanged(); } return; }
+    if (d.rope) { var B = toWorld(e), attB = attachAt(B[0], B[1]); if (d.attA && d.attA.snap) d.pts[0] = d.attA.snap.slice(); d.pts.push(attB && attB.snap ? attB.snap.slice() : B); var r = sim.addRopePath(d.pts, d.attA, attB); if (!r && DP.pathLen(d.pts) >= 14) setStatus(TX.ropeFull); if (r) { remember({ t: 'rope', rope: r }); userChanged(); } return; }
     addStroke(d.pts);
   }
   canvas.addEventListener('pointerup', up);
