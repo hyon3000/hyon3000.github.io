@@ -340,12 +340,13 @@
     }
     return { p: bestP, cand: m, t: bt };
   }
+  cv.addEventListener('contextmenu', function (e) { e.preventDefault(); });
   cv.addEventListener('pointerdown', function (e) {
     if (e.isPrimary === false) return;          // (a second finger would leave the first finger's layer hanging half turned)
     const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
     for (const b of btns) if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) { b.act(); return; }
     try { cv.setPointerCapture(e.pointerId); } catch (z) {}
-    const pk = G.mode === 'solved' || busy() || (G.vis && G.vis.live) ? null : hitTest(x, y);
+    const pk = (e.pointerType === 'mouse' && e.button === 2) || G.mode === 'solved' || busy() || (G.vis && G.vis.live) ? null : hitTest(x, y);          // (the right button turns the view, on a piece too)
     if (pk) { V.piece = { pk: pk, x0: x, y0: y, p: undefined }; V.drag = null; }
     else { V.piece = null; V.drag = { x: e.clientX, y: e.clientY }; }
   });

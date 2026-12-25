@@ -1,5 +1,5 @@
 // Ways back to the box for the fully functional cuboids (cuboidff: a x b x c cells), asked by HWAYS.find in heli-solve-ways.js.  Global HFF.
-// These puzzles have a rule of their own: a turn is refused when a cell would come off (only inner face against inner face holds), and that can be so in one direction only.  The kernel (wasm-src/ff.c -> heli-solve-ff-kern.js) knows the
+// These puzzles have a rule of their own: a turn is refused when a cell would come off on the way or at the end (only inner face against inner face holds).  The kernel (wasm-src/ff.c -> heli-solve-ff-kern.js) knows the
 // rule and works on shapes = sets of places, a few numbers each: a table of the shapes near the box, made backwards with every turn tested as it will be played, and from the state all shapes level by level until they meet it.
 // The limits count shapes, not time.   HFF.find(S, model, { longer, most, ok, quick: no last long search }) -> as HWAYS.find: [{ pre: [{ p, a }, ...], pos }, ...], shortest first; null: not for this puzzle.  The list has .two when a whole plan was found (nothing is left to solve) and .none when it is certain that no turns lead back.   HFF.warm(model): the tables made ahead
 (function (root) {

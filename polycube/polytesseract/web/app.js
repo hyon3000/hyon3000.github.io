@@ -778,7 +778,6 @@ function assignCellFromProbability(baseIndex, x, y, z, w) {
 
 function setnextblock(high) {   // high: the block just locked reaches above the ceiling (see stickblock)
   window.__pieceSeq = (window.__pieceSeq || 0) + 1;
-  state.asc = 0;
   [state.nextblock, state.nowblock] = [state.nowblock, state.nextblock];
   [state.nexthb, state.nowhb] = [state.nowhb, state.nexthb];
   state.nexthb = 0;
@@ -1711,7 +1710,7 @@ function calculatescore(line) {
   if (state.score2x > 2) state.score2x = 2;
   state.score += Math.floor(20 * line * Math.sqrt(line) * Math.pow(4, state.score2x)) * Math.pow(4, state.asc);
   if (state.score > 999999999) state.score = 999999999;
-  state.score2x = 0;
+  state.score2x = 0; state.asc = 0;
   state.level = Math.floor((state.score + 600) / 800) + 1;
   if (state.level > 16) state.level = 16;
 }
@@ -1805,8 +1804,7 @@ function clickbutton(x, y, held = false) {
     return 0;
   }
   if (state.startscreen === 1 && state.about === 0 && -0.25 < x && x < 0.25 && -0.31 > y && y > -0.46) {
-    if (BATTLE) PolyBattle.begin(() => { state.startscreen = 0; });   // the pairing window comes first
-    else state.startscreen = 0;
+    pressStart();
     return 0;
   }
   if (state.startscreen === 1 && -0.25 < x && x < 0.25 && -0.51 > y && y > -0.66) {
@@ -4155,7 +4153,9 @@ if (BATTLE) PolyBattle.attach({ itemDesc: (c) => ITEM_DESC[c], applyStored: batt
   background: () => ({ url: EMBEDDED_TEXTURES[1] || './assets/texture1.bmp', dim: '0,0,0,0.6', tiles: 3 }), slotRect: battleSlotRect, btnTop: battleBtnTop, restart: () => { state.goverflg = 0; },
   forceOver: () => { if (state.ready && !state.startscreen && !state.goverflg) { gover(); initBlockState(); } },   // the other side died: this game ends too
   overLayout: () => ({ resY: 0.255, msgY: 0.62, mask: [0.565, 0.705] }) });
-if (window.PolyND) window.PolyND.attach({ battleSnap: () => (BATTLE ? battleSnap() : null), battleRestore, dim: 4, state, move, tryHoldSwap, stickblock, removeline, calculatescore, execKey: _execKey, now, modelUrl: './web/ai-model-4d.js', modelVar: 'POLY_AI_MODEL_4D', battleUrl: './web/ai-battle-4d.js', battleVar: 'POLY_AI_BATTLE_4D' });
+// the START button (in battle mode the pairing window comes first)
+function pressStart(then) { PolyBattle.begin(() => { state.startscreen = 0; state.about = 0; if (then) then(); }); }
+if (window.PolyND) window.PolyND.attach({ pressStart, battleSnap: () => (BATTLE ? battleSnap() : null), battleRestore, dim: 4, state, move, tryHoldSwap, stickblock, removeline, calculatescore, execKey: _execKey, now, modelUrl: './web/ai-model-4d.js', modelVar: 'POLY_AI_MODEL_4D', battleUrl: './web/ai-battle-4d.js', battleVar: 'POLY_AI_BATTLE_4D' });
 window.__poly = { gover: () => gover(), state, init: () => initBlockState(), execKey: (c) => _execKey(c), move: (a, d) => move(a, d), rotate: (a, d) => rotate(a, d), tryHoldSwap: () => tryHoldSwap(), now: () => now() };
 
 async function boot() {

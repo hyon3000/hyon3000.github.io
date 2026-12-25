@@ -3229,6 +3229,16 @@ function __mine3d_assist_once(mode){
     syncState();
   }
 
+  // the first cell of an untouched board, opened like a left click: the one in the middle of the picture, else the one nearest to the middle of the board (never a flagged one)
+  function openFirstCell(){
+    __setPickContext("main", renderer.domElement);
+    const r = renderer.domElement.getBoundingClientRect(), off = (c) => Math.hypot(c.x - (SIZE.x-1)/2, c.y - (SIZE.y-1)/2, c.z - (SIZE.z-1)/2);
+    let c = getPickCell({ clientX: r.left + r.width/2, clientY: r.top + r.height/2 });
+    if (!c || isFlagged(c)) c = cells.reduce((a, b) => isFlagged(b) || (a && off(a) <= off(b)) ? a : b, null);
+    if (c) c.openFromClick();
+    if (!_is_generating && gameState === "playing") setFace(0);   // no mouse button comes up here
+  }
+
   function start(){
     if (timer) clearInterval(timer);
     running = true;
@@ -3237,10 +3247,12 @@ function __mine3d_assist_once(mode){
     syncState();
 
     const at = { i: 0 };
+    let opened = false;
     timer = setInterval(() => {
       if (!running || paused) return;
 
       if (_is_generating) return;   // wait for the board
+      if (gameState === "ready" && !opened){ opened = true; openFirstCell(); return; }
 
       // 1틱 1스텝. 풀이 순서가 있는 큰 판은 2D 처럼 여러 칸씩
       const perTick = field._nopick_trace ? Math.max(1, Math.round(cells.length / 7000)) : 1;

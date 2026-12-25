@@ -759,6 +759,7 @@
   // the game calls this when START is pressed: the pairing window comes first, the game starts when it is closed
   B.begin = function (cb) {
     if (B.paired) { B.opp.over = 0; B.opp.diedMs = null; B.opp.mute = root.performance.now() + 700; if (B.oppFrame && B.oppFrame.contentWindow) B.oppFrame.contentWindow.postMessage({ type: 'bt-restart' }, '*'); cb(); return; }
+    if (pendingStart) return;          // (the pairing window is open already: what was typed there stays)
     pendingStart = cb; showPair();
   };
   B.unpair = function () { B.paired = false; if (B.mode === 'peer') { B.mode = ''; closePeer(); stopAuto(false); } };

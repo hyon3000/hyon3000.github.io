@@ -100,6 +100,8 @@ turns('cubemix', 3, N(20), 30);
 turns('cubeaxis', 3, N(12), 30);
 turns('cubemirror', 3, N(20), 30);
 turns('cuboidff', [1, 3, 3], N(20), 30);
+turns('cuboidff', [2, 2, 4], N(12), 30);          // (half turns that carry a piece past one it does not touch at the start)
+turns('cuboidff', [2, 3, 5], N(8), 30);
 turns('dodecaet', 2, N(6), 30);          // Big Chop
 turns('starft', 2, N(8), 30);          // Starminx FT
 turns('tetra', 3, N(12), 30);

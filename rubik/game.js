@@ -112,10 +112,10 @@
     if (!on) NT.plan('');
     try { if (window.parent !== window) window.parent.postMessage({ rb: 'autoState', on: G.auto }, '*'); } catch (e) {}
   }
-  window.toggleAuto = function () {
-    if (G.mode !== 'play') return false;
+  window.toggleAuto = function () {          // (also while the scramble is still shown: the solver begins when it is over)
+    if (G.mode !== 'play' && G.mode !== 'scramble') return false;
     if (G.auto) { setAuto(false); return false; }
-    if (G.P.isSolved(G.col)) return false;
+    if (G.mode === 'play' && G.P.isSolved(G.col)) return false;
     G.hint = null; G.cheated = true; setAuto(true); G.planWant = true; return true;
   };
   window.giveHint = function () {
@@ -219,7 +219,7 @@
     if (!G.anim && G.queue.length && G.mode !== 'solved') { const m = G.queue.shift(); G.anim = { b: m.b, d: m.d, src: m.src, txt: m.txt, t: 0, dur: m.dur || userDur() }; }
     if (!G.anim && !G.queue.length) {
       if (G.mode === 'scramble') {
-        if (G.P.isSolved(G.col)) newGame({ instant: !G.animScramble }); else { G.mode = 'play'; }
+        if (G.P.isSolved(G.col)) { const on = G.auto; newGame({ instant: !G.animScramble }); if (on) window.toggleAuto(); } else { G.mode = 'play'; }
       } else if (G.mode === 'play') {
         if (G.hint) {
           if (G.hint.phase === 'wait') {

@@ -708,7 +708,8 @@
     root.document.head.appendChild(sc);
   }
   function start() {
-    if (ai.on || ai.loading || !running()) return;
+    if (ai.on || ai.loading || !S || !S.ready || S.goverflg) return;
+    if (S.startscreen) { A.pressStart(start); return; }          // on the start screen: a game begins first
     ai.loading = true; updateHud();
     var ticket = ai.ticket = (ai.ticket || 0) + 1;
     ensureModel(function (ok) {

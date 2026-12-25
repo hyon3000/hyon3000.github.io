@@ -733,7 +733,6 @@ function initBlockState() {
 }
 
 function setnextblock(high) {   // high: the block just locked reaches above the visible board (see stickblock)
-  state.asc = 0;
   state.nowblock = state.nextblock;
   state.nowhb = state.nexthb;
   state.nexthb = 0;
@@ -1469,7 +1468,7 @@ function calculatescore(line) {
   if (state.score2x > 3) state.score2x = 3;
   state.score += Math.floor(20 * line * Math.sqrt(line) * Math.pow(4, state.score2x)) * Math.pow(4, state.asc);
   if (state.score > 999999999) state.score = 999999999;
-  state.score2x = 0;
+  state.score2x = 0; state.asc = 0;
   state.level = Math.floor((state.score + 600) / 800) + 1;
   if (state.level > 16) state.level = 16;
   if (state.reinforce > 0 && line > 0) state.reinforce = Math.max(0, state.reinforce - line);
@@ -1659,8 +1658,7 @@ function clickbutton(px, py) {
     }
     // Start button
     if (py > ch * 0.52 && py < ch * 0.60 && px > cw * 0.3 && px < cw * 0.7) {
-      if (BATTLE) PolyBattle.begin(() => { state.startscreen = 0; });   // the pairing window comes first
-      else state.startscreen = 0;
+      pressStart();
       return 0;
     }
     // About button
@@ -3519,8 +3517,11 @@ function aiEnsureModel(cb) {
   });
 }
 
+// the START button (in battle mode the pairing window comes first)
+function pressStart(then) { PolyBattle.begin(() => { state.startscreen = 0; state.about = 0; if (then) then(); }); }
 function aiStart() {
-  if (ai.on || ai.loading || !aiIsRunning() || !window.PolyAI) return;
+  if (ai.on || ai.loading || !state.ready || state.goverflg || !window.PolyAI) return;
+  if (state.startscreen) { pressStart(aiStart); return; }   // on the start screen: a game begins first
   ai.loading = true; aiUpdateHud();
   const gen = ai.loadGen = (ai.loadGen || 0) + 1;
   aiEnsureModel((ok) => {

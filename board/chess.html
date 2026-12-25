@@ -102,10 +102,12 @@ function CE(){
   for(k=0;k<4;k++){d=RD[k];s=sq+d;while(!(s&0x88)){q=b[s];if(q){if(q===(bb|4)||q===(bb|5))return true;break;}s+=d;}}
   return false;
  }
+ // two positions are the same for the threefold repetition when the same moves are possible: en passant counts only when the capture is legal (a pawn stands beside, and its own king is not left in check)
  function epKey(){
-  if(ep<0)return 0;var s1,s2;
-  if(side===0){s1=ep-15;s2=ep-17;if((!(s1&0x88)&&b[s1]===1)||(!(s2&0x88)&&b[s2]===1))return ZE[ep&7];}
-  else{s1=ep+15;s2=ep+17;if((!(s1&0x88)&&b[s1]===9)||(!(s2&0x88)&&b[s2]===9))return ZE[ep&7];}
+  if(ep<0)return 0;var us=side,pw=us?9:1,t=us?ep+16:ep-16,vic=b[t],d,s,ok;
+  for(d=-1;d<=1;d+=2){s=t+d;if((s&0x88)||b[s]!==pw)continue;
+   b[s]=0;b[t]=0;b[ep]=pw;ok=!attacked(kp[us],us^1);b[s]=pw;b[t]=vic;b[ep]=0;
+   if(ok)return ZE[ep&7];}
   return 0;
  }
  function put(p,s){b[s]=p;h^=Z[p*128+s];if((p&7)===6)kp[p>>3]=s;}

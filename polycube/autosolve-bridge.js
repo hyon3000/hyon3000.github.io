@@ -9,7 +9,7 @@
 //     dim: 2,                          // 2 | 3 | 4
 //     isRunning: () => boolean,        // a game is in progress (not start screen / game over)
 //     isSolving: () => boolean,        // auto-solve currently active
-//     start: () => void,               // begin auto-solve (only called while isRunning())
+//     start: () => void,               // begin auto-solve (the game decides: on its start screen it does what START does first, after a game over it does nothing)
 //     stop:  () => void,               // end auto-solve
 //   });
 //   PolyAutoSolve.notify();            // optional: push a status update right now (also polled every 300 ms)
@@ -39,10 +39,10 @@
   }
   function command(cmd) {
     if (!impl) return;
-    var running = false, solving = false;
-    try { running = !!impl.isRunning(); solving = !!impl.isSolving(); } catch (e) {}
+    var solving = false;
+    try { solving = !!impl.isSolving(); } catch (e) {}
     if (cmd === 'toggle') cmd = solving ? 'stop' : 'start';
-    if (cmd === 'start' && running && !solving) impl.start();   // never while no game is running
+    if (cmd === 'start' && !solving) impl.start();
     else if (cmd === 'stop' && solving) impl.stop();
   }
 

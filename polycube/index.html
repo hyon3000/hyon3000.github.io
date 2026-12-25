@@ -281,8 +281,7 @@ window.addEventListener('blur', closeAllMenus);
 })();
 
 // ---- Cheat > Solve Automatically (talks to the game iframe through autosolve-bridge.js) ----
-// The entry is never greyed out. The game decides: it only starts while a game is running, and a game that has no
-// auto-solve yet (3D / 4D for now) simply does not answer, so clicking does nothing.
+// The entry is never greyed out. The game decides: on its start screen it begins a game first, after a game over it does nothing.
 var autoSolveState = { solving: false };
 function autoSolveLabel() {
   var ko = (navigator.language || '').toLowerCase().indexOf('ko') === 0;

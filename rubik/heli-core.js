@@ -431,7 +431,7 @@
   function isFree(S, p) { return members(S, p) !== null; }
   // fully functional cuboid: a turn is refused when it leaves a cell (or a group) cut off from the rest (only inner face against inner face holds cells together; a sticker face touching anything is no bond).  Returns '' when the turn is fine.
   // while the layer turns (fully functional cuboid): at every angle of the turn the body must stay in one piece through inner face against inner face contacts: the contacts inside the turning
-  // layer and inside the rest are fixed, the contacts across the layer's plane slide (the two squares must still overlap).  true = the bond breaks somewhere on the way
+  // layer and inside the rest are fixed, across the layer's plane every cell slides over the cells of the other side and holds to those it overlaps at that angle.  true = the bond breaks somewhere on the way
   function sqPoly(cx, cy, h, th) { const c = Math.cos(th), s = Math.sin(th); return [[-h, -h], [h, -h], [h, h], [-h, h]].map((q) => [cx + c * q[0] - s * q[1], cy + s * q[0] + c * q[1]]); }
   function overlapArea(P, Q) {
     let out = P;
@@ -449,24 +449,24 @@
     const par = new Array(N), find = (x) => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; };
     const fixed = [], cross = [];
     for (let i = 0; i < N; i++) for (let j = i + 1; j < N; j++) {
-      const di = [0, 1, 2].map((d) => Math.abs(cen[i][d] - cen[j][d]));
+      const di = [0, 1, 2].map((d) => Math.abs(cen[i][d] - cen[j][d])), slide = inM.has(i) !== inM.has(j);
       for (let d = 0; d < 3; d++) {
-        if (Math.abs(di[d] - 2 * sc) > TOL || di[(d + 1) % 3] > 2 * sc - TOL || di[(d + 2) % 3] > 2 * sc - TOL) continue;          // touching along axis d with a positive contact area (no turn yet)
+        if (Math.abs(di[d] - 2 * sc) > TOL || (slide ? d !== k : di[(d + 1) % 3] > 2 * sc - TOL || di[(d + 2) % 3] > 2 * sc - TOL)) continue;          // touching along axis d with a positive contact area (across the layer's plane: at some angle)
         const sg = cen[j][d] > cen[i][d] ? 0 : 1;
         if (kind[i][2 * d + sg] || kind[j][2 * d + (sg ^ 1)]) continue;          // a sticker face is no bond
-        if (inM.has(i) === inM.has(j)) fixed.push([i, j]); else if (d === k) cross.push(inM.has(i) ? [i, j] : [j, i]);
+        if (slide) cross.push(inM.has(i) ? [i, j] : [j, i]); else fixed.push([i, j]);
       }
     }
-    const steps = Math.max(2, Math.ceil(Math.abs(a) / (15 * Math.PI / 180) - 1e-9));
+    const steps = Math.max(2, Math.ceil(Math.abs(a) / (15 * Math.PI / 180) - 1e-9)), join = (e) => { const p = find(e[0]), q = find(e[1]); if (p !== q) { par[p] = q; left--; } }; let left = N;
+    for (let i = 0; i < N; i++) par[i] = i; fixed.forEach(join); const base = par.slice(), left0 = left;
     for (let s = 1; s < steps; s++) {
-      const th = sa * a * s / steps; for (let i = 0; i < N; i++) par[i] = i;
-      fixed.forEach((e) => { par[find(e[0])] = find(e[1]); });
-      const c = Math.cos(th), sn = Math.sin(th);
-      cross.forEach((e) => {
-        const ci = cen[e[0]], cj = cen[e[1]], x = ci[u] - C[u], y = ci[v] - C[v];
-        if (overlapArea(sqPoly(C[u] + c * x - sn * y, C[v] + sn * x + c * y, sc, th), sqPoly(cj[u], cj[v], sc, 0)) > 1e-6 * sc * sc) par[find(e[0])] = find(e[1]);
-      });
-      const r = find(0); for (let i = 1; i < N; i++) if (find(i) !== r) return true;
+      const th = sa * a * s / steps, c = Math.cos(th), sn = Math.sin(th); for (let i = 0; i < N; i++) par[i] = base[i]; left = left0;
+      for (let t = 0; t < cross.length && left > 1; t++) {
+        const e = cross[t], ci = cen[e[0]], cj = cen[e[1]], x = ci[u] - C[u], y = ci[v] - C[v], px = C[u] + c * x - sn * y, py = C[v] + sn * x + c * y, dx = px - cj[u], dy = py - cj[v];
+        if (dx * dx + dy * dy > 8 * sc * sc || find(e[0]) === find(e[1])) continue;          // (too far away for two squares of the side 2 sc, or held together already)
+        if (overlapArea(sqPoly(px, py, sc, th), sqPoly(cj[u], cj[v], sc, 0)) > 1e-6 * sc * sc) join(e);
+      }
+      if (left > 1) return true;
     }
     return false;
   }
@@ -734,22 +734,10 @@
       if (apply(S, mv)) mvs.push(mv);
     }
     const rect = []; pls.forEach((pl, i) => { if (!pl.square) rect.push(i); });          // layers whose 90 degree turn deforms the shape
-    const snap = () => ({ pc: S.pieces.map((pc) => ({ R: pc.R.slice(), T: pc.T.slice() })), ang: S.ang.slice(), h: S.hist.length });
-    const rest = (sn) => { sn.pc.forEach((q, i) => { S.pieces[i].R = q.R.slice(); S.pieces[i].T = q.T.slice(); refresh(S, i); }); S.ang = sn.ang.slice(); S.hist.length = sn.h; };
-    const base = snap(), nMv = mvs.length, last0 = last;
-    for (let attempt = 0; attempt < 12; attempt++) {
-      let nj = rect.length ? 1 + Math.floor(rnd() * 3) : 0; const jm = []; last = last0;
-      for (let tries = 0; nj > 0 && tries < 60; tries++) {
-        const p = rect[Math.floor(rnd() * rect.length)]; if (p === last && rect.length > 1) continue;
-        const mv = { p: p, a: rnd() < 0.5 ? Math.PI / 2 : -Math.PI / 2 };
-        if (apply(S, mv)) { jm.push(mv); last = p; nj--; }
-      }
-      // the body rule is not symmetric: a state can be reached by a turn that no turn undoes (nothing can move any more); such a scramble is thrown away
-      const after = snap(); let back = true;
-      for (let k = jm.length - 1; k >= 0 && back; k--) if (!apply(S, inverse(jm[k]))) back = false;
-      rest(after);
-      if (back) { mvs.push.apply(mvs, jm); break; }
-      rest(base); mvs.length = nMv;
+    for (let nj = rect.length ? 1 + Math.floor(rnd() * 3) : 0, tries = 0; nj > 0 && tries < 60; tries++) {
+      const p = rect[Math.floor(rnd() * rect.length)]; if (p === last && rect.length > 1) continue;
+      const mv = { p: p, a: rnd() < 0.5 ? Math.PI / 2 : -Math.PI / 2 };
+      if (apply(S, mv)) { mvs.push(mv); last = p; nj--; }
     }
     return mvs;
   }

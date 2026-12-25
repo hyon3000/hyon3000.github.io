@@ -2822,11 +2822,26 @@ __pushSolveLog(mf, step, true); // ★ 힌트는 1스텝이므로 즉시 1줄 �
       });
     }
   }
+  // 자동으로 풀기의 첫 칸: 화면에 보이는 판의 한가운데에서 가장 가까운, 깃발 없는 칸을 왼쪽 클릭처럼 연다
+  function _openFirstCell(mf) {
+    const r = mf.table.getBoundingClientRect(), mid = (a, b, seen, n) => ((Math.max(a, 0) + Math.min(b, seen)) / 2 - a) / (b - a) * n - 0.5;
+    const cx = mid(r.left, r.right, innerWidth, mf.columns), cy = mid(r.top, r.bottom, innerHeight, mf.rows);
+    let best = null, least = Infinity;
+    for (let x = 0; x < mf.columns; x++) for (let y = 0; y < mf.rows; y++) {
+      const d = (x - cx) * (x - cx) + (y - cy) * (y - cy);
+      if (d < least && !mf.flags[x][y]) { least = d; best = [x, y]; }
+    }
+    if (best) mf.on_click(best[0], best[1]);
+  }
   function startOrResume(mf) {
     const btn = document.getElementById('console-play');
     if (mf.deferWhileGenerating && mf.deferWhileGenerating(() => startOrResume(mf))) return;
     // ★ (변경) trace 강제 체크 제거: trace가 없으면 assist 모드로 동작
     if (mf.game_status === -1) { alert(_deadMsg()); console.warn('you already dead'); return; }
+    if (mf.game_status === 1) {                       // 아직 한 칸도 열지 않은 판: 첫 칸을 열고 (판을 만드는 동안 기다렸다가) 이어서 푼다
+      _openFirstCell(mf);
+      if (mf.deferWhileGenerating(() => startOrResume(mf)) || mf.game_status !== 0) return;
+    }
 
     // 토글(일시정지/재개) 구조는 그대로
     if (mf._macro_timer && mf._macro_running && mf._macro_paused) { mf._macro_paused = false; btn && (btn.textContent = labelPause()); return; }

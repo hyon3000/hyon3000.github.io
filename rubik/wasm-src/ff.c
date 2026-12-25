@@ -2,8 +2,8 @@
 // Built by kern.py into ../heli-solve-ff-kern.js, as WebAssembly and (wasm2js) as plain JavaScript for browsers without it, so both ways run the same code.  No libc.
 // Every layer turns about the middle of the puzzle, so a cell is one of the 24 rotations of its home cell; what counts for the shape is its PLACE = where it is and which of its faces are stickers.  Cells of one class (the same
 // places can be reached) are alike, so a shape is a set of places: one bit each, at most 24 places a class, K words of 24 bits.  A turn moves the bits of one layer (three look-ups a word).
-// The rule of the engine (ffProblem in heli-core.js): only inner face against inner face holds cells together, and the body may not fall apart: at every 15 degrees of the turn (the contacts across the layer are those of the start and
-// slide), and after it when all cells are back on the grid of the cells.  It is not the same in both directions: a turn can be impossible to undo.
+// The rule of the engine (ffProblem in heli-core.js): only inner face against inner face holds cells together, and the body may not fall apart: at every 15 degrees of the turn (across the layer a cell slides over
+// the cells of the other side and holds to those that it overlaps at that angle), and after it when all cells are back on the grid of the cells.
 // Units: a cell has the side 2, the middle of the puzzle is 0.
 typedef unsigned char u8; typedef signed char i8; typedef unsigned short u16; typedef int i32; typedef unsigned int u32;
 #define EX __attribute__((visibility("default")))
@@ -27,7 +27,7 @@ static void *alloc(u32 n) { return calloc(1, n); }
 #endif
 static u8 in_[16384]; EX u8 *input(void) { return in_; }
 static int N, NP, K, G, NS, DIM[3]; static i8 HP[MAXN][3]; static u8 HK[MAXN]; static i8 ROT[24][9]; static u8 RQ[3][4][24], PAX[MAXP]; static i8 PC[MAXP];
-static i8 (*POS)[3]; static u8 *PAT, *USED, *CLS; static u16 *AT, *TO, *SG; static u32 *HOME, *IN, *CUT, *OFF, *TT, *ADJ, *ZT; static u32 *XA[MAXP][4][11]; static u8 XN[MAXP][4];
+static i8 (*POS)[3]; static u8 *PAT, *USED, *CLS; static u16 *AT, *TO, *SG; static u32 *HOME, *IN, *CUT, *OFF, *TT, *ADJ, *ZT; static u32 *XA[MAXP][5]; static u8 XN[MAXP];
 EX i8 *rots(void) { return &ROT[0][0]; }
 static const i8 DV[6][3] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
 static int dirOf(const i8 *v) { return v[0] > 0 ? 0 : v[0] < 0 ? 1 : v[1] > 0 ? 2 : v[1] < 0 ? 3 : v[2] > 0 ? 4 : 5; }
@@ -35,14 +35,18 @@ static void ap(const i8 *M, const i8 *v, i8 *o) { for (int i = 0; i < 3; i++) o[
 static void mm(const i8 *A, const i8 *B, i8 *C) { for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) C[3 * i + j] = A[3 * i] * B[j] + A[3 * i + 1] * B[3 + j] + A[3 * i + 2] * B[6 + j]; }
 static int same(const i8 *a, const i8 *b, int n) { while (n--) if (*a++ != *b++) return 0; return 1; }
 static int patRot(const i8 *M, int pat) { int r = 0; for (int d = 0; d < 6; d++) if (pat >> d & 1) { i8 o[3]; ap(M, DV[d], o); r |= 1 << dirOf(o); } return r; }
-// do two squares of the side 2 overlap: the first at (cx, cy), turned by k * 15 degrees about 0, the second at (X, Y)
+// do two squares of the side 2 overlap: the first at (cx, cy), turned by k * 15 degrees about 0 (k = 1..5), the second at (X, Y)
 SMALL static int overlap(int cx, int cy, int k, int X, int Y) {
-  static const double C[7] = { 1, 0.96592582628906831, 0.86602540378443865, 0.70710678118654752, 0.5, 0.25881904510252076, 0 }; static const i8 S[4][2] = {{-1,-1},{1,-1},{1,1},{-1,1}}; k = (k + 24) % 24; const int m = k % 12, neg = k >= 12 ? -1 : 1; const double c = neg * (m <= 6 ? C[m] : -C[12 - m]), s = neg * (m <= 6 ? C[6 - m] : C[m - 6]);
+  static const double C[6] = { 1, 0.96592582628906831, 0.86602540378443865, 0.70710678118654752, 0.5, 0.25881904510252076 }; static const i8 S[4][2] = {{-1,-1},{1,-1},{1,1},{-1,1}}; const double c = C[k], s = C[6 - k];
   double P[16][2], Q[16][2]; int n = 4; for (int i = 0; i < 4; i++) { const double x = cx + S[i][0], y = cy + S[i][1]; P[i][0] = c * x - s * y; P[i][1] = s * x + c * y; }
   for (int e = 0; e < 4 && n; e++) { const double ax = X + S[e][0], ay = Y + S[e][1], bx = X + S[(e + 1) & 3][0] - ax, by = Y + S[(e + 1) & 3][1] - ay; int m = 0;
     for (int j = 0; j < n; j++) { const double *p = P[j], *q = P[j + 1 < n ? j + 1 : 0], sp = bx * (p[1] - ay) - by * (p[0] - ax), sq = bx * (q[1] - ay) - by * (q[0] - ax); if (sp >= 0) { Q[m][0] = p[0]; Q[m++][1] = p[1]; } if ((sp > 0 && sq < 0) || (sp < 0 && sq > 0)) { const double t = sp / (sp - sq); Q[m][0] = p[0] + (q[0] - p[0]) * t; Q[m++][1] = p[1] + (q[1] - p[1]) * t; } }
     n = m; for (int j = 0; j < n; j++) { P[j][0] = Q[j][0]; P[j][1] = Q[j][1]; } }
   double A = 0; for (int i = 0; i < n; i++) { const int j = i + 1 < n ? i + 1 : 0; A += P[i][0] * P[j][1] - P[j][0] * P[i][1]; } return A > 2e-6 || A < -2e-6;
+}
+// the steps of a quarter turn at which the cell at (x, y) lies over the one at (X, Y), one bit each; bit 0 set: looked at
+SMALL static int meet(u8 *ov, int L, int x, int y, int X, int Y) {
+  const int n = 2 * L - 1, d = L - 1; u8 *o = ov + (((x + d) * n + y + d) * n + X + d) * n + Y + d; if (!*o) { *o = 1; for (int s = 1; s < 6; s++) if (overlap(x, y, s, X, Y)) *o |= 1 << s; } return *o;
 }
 static u32 rnd32(u32 *x) { *x += 0x6D2B79F5u; u32 t = *x; t = (t ^ (t >> 15)) * (1 | t); t ^= t + (t ^ (t >> 7)) * (61 | t); return t ^ (t >> 14); }
 // input: a, b, c, number of planes, planes (axis, middle of the layer), home of every cell (3 numbers), all signed bytes.  -> number of cells, 0: this box is not for us
@@ -69,15 +73,15 @@ EX SMALL int setup(void) {
   TT = alloc(NP * 4 * K * 768 * 4); for (int p = 0; p < NP; p++) for (int q = 0; q < 4; q++) for (int w = 0; w < K; w++) for (int b = 0; b < 3; b++) for (int x = 0; x < 256; x++) { u32 o = 0; for (int i = 0; i < 8; i++) if (x >> i & 1) o |= 1u << TO[(p * 4 + q) * G + 24 * w + 8 * b + i] % 24; TT[((p * 4 + q) * K + w) * 768 + b * 256 + x] = o; }
   #define AB(x) ((x) < 0 ? -(x) : (x))
   for (int g = 0; g < G; g++) if (USED[g]) for (int h = 0; h < G; h++) if (USED[h]) for (int d = 0; d < 3; d++) { const int x = POS[h][d] - POS[g][d], y = POS[h][(d + 1) % 3] - POS[g][(d + 1) % 3], z = POS[h][(d + 2) % 3] - POS[g][(d + 2) % 3]; if (AB(x) != 2 || AB(y) > 1 || AB(z) > 1) continue; const int e = 2 * d + (x > 0 ? 0 : 1); if (!(PAT[g] >> e & 1) && !(PAT[h] >> (e ^ 1) & 1)) ADJ[g * K + h / 24] |= 1u << h % 24; }
-  // the contacts across the layer that are left at every step of a turn; only the steps are kept that do not have all contacts of another one
-  int L = 0; for (int d = 0; d < 3; d++) if (DIM[d] > L) L = DIM[d]; u16 *ov = alloc(4 * 17 * 17 * 9 * 2);
-  for (int q = 1; q < 4; q++) for (int x = 1 - L; x < L; x++) for (int y = 1 - L; y < L; y++) for (int e = 0; e < 9; e++) { int m = 0; for (int s = 1; s < (q == 2 ? 12 : 6); s++) if (overlap(x, y, q == 3 ? -s : s, x + e / 3 - 1, y + e % 3 - 1)) m |= 1 << s; ov[((q * 17 + x + 8) * 17 + y + 8) * 9 + e] = m; }
-  for (int p = 0; p < NP; p++) for (int q = 1; q < 4; q++) {
-    const int ax = PAX[p], u = (ax + 1) % 3, v = (ax + 2) % 3, st = q == 2 ? 12 : 6; u16 un[12]; for (int s = 0; s < 12; s++) un[s] = 0;          // un[s] bit t: some contact is there at s and not at t
-    #define PAIRS(body) for (int g = 0; g < G; g++) if (USED[g] && IN[p * K + g / 24] >> g % 24 & 1) for (int w = 0; w < K; w++) for (u32 x = ADJ[g * K + w] & ~IN[p * K + w]; x; x &= x - 1) { const int h = 24 * w + __builtin_ctz(x); if (POS[h][ax] == POS[g][ax]) continue; const int m = ov[((q * 17 + POS[g][u] + 8) * 17 + POS[g][v] + 8) * 9 + (POS[h][u] - POS[g][u] + 1) * 3 + POS[h][v] - POS[g][v] + 1]; body }
-    PAIRS(for (int s = 1; s < st; s++) if (m >> s & 1) un[s] |= (u16)~m;)
-    int keep = 0; for (int s = 1; s < st; s++) { int need = 1; for (int t = 1; t < st && need; t++) if (t != s && !(un[t] >> s & 1) && ((un[s] >> t & 1) || t < s)) need = 0; if (need) keep |= 1 << s; }          // (t has no contact that s does not have, and s has one more or both are the same)
-    XN[p][q] = 0; for (int s = 1; s < st; s++) if (keep >> s & 1) { u32 *X = XA[p][q][XN[p][q]++] = alloc(G * K * 4); PAIRS(if (m >> s & 1) { X[g * K + w] |= 1u << h % 24; X[h * K + g / 24] |= 1u << g % 24; }) }
+  // the contacts across the layer at every step of a quarter turn; only the steps are kept that do not have all contacts of another one.  FAR: the places that a cell can meet there (the next level along the axis, inner face to inner face)
+  int L = 0; for (int d = 0; d < 3; d++) if (DIM[d] > L) L = DIM[d]; const int L2 = 2 * L - 1; u8 *ov = alloc(L2 * L2 * L2 * L2); u32 *FAR = alloc(3 * G * K * 4);
+  for (int g = 0; g < G; g++) if (USED[g]) for (int h = 0; h < G; h++) if (USED[h]) for (int d = 0; d < 3; d++) { const int x = POS[h][d] - POS[g][d], e = 2 * d + (x > 0 ? 0 : 1); if (AB(x) == 2 && !(PAT[g] >> e & 1) && !(PAT[h] >> (e ^ 1) & 1)) FAR[(d * G + g) * K + h / 24] |= 1u << h % 24; }
+  for (int p = 0; p < NP; p++) {
+    const int ax = PAX[p], u = (ax + 1) % 3, v = (ax + 2) % 3; u8 un[6]; for (int s = 0; s < 6; s++) un[s] = 0;          // un[s] bit t: some contact is there at s and not at t
+    #define PAIRS(body) for (int g = 0; g < G; g++) if (USED[g] && IN[p * K + g / 24] >> g % 24 & 1) for (int w = 0; w < K; w++) for (u32 x = FAR[(ax * G + g) * K + w] & ~IN[p * K + w]; x; x &= x - 1) { const int h = 24 * w + __builtin_ctz(x), m = meet(ov, L, POS[g][u], POS[g][v], POS[h][u], POS[h][v]); body }
+    PAIRS(for (int s = 1; s < 6; s++) if (m >> s & 1) un[s] |= (u8)~m;)
+    int keep = 0; for (int s = 1; s < 6; s++) { int need = 1; for (int t = 1; t < 6 && need; t++) if (t != s && !(un[t] >> s & 1) && ((un[s] >> t & 1) || t < s)) need = 0; if (need) keep |= 1 << s; }          // (t has no contact that s does not have, and s has one more or both are the same)
+    for (int s = 1; s < 6; s++) if (keep >> s & 1) { u32 *X = XA[p][XN[p]++] = alloc(G * K * 4); PAIRS(if (m >> s & 1) { X[g * K + w] |= 1u << h % 24; X[h * K + g / 24] |= 1u << g % 24; }) }
   }
   // the symmetries of the box (mirror images too): a shape and its images are equally far from the box.  Every image has a sum of two random numbers a place; the smallest one is the key of all
   static const u8 PP[6][3] = {{0,1,2},{0,2,1},{1,0,2},{1,2,0},{2,0,1},{2,1,0}}; NS = 0; SG = alloc(48 * G * 2); for (int pm = 0; pm < 6; pm++) for (int sg = 0; sg < 8; sg++) { i8 M[9]; int ok = 1; for (int k = 0; k < 9; k++) M[k] = 0; for (int i = 0; i < 3; i++) { if (DIM[i] != DIM[PP[pm][i]]) ok = 0; M[3 * i + PP[pm][i]] = sg >> i & 1 ? -1 : 1; } if (!ok) continue;
@@ -109,13 +113,18 @@ static int whole(const u32 *s, const u32 *in, const u32 *X) {
   u32 left[MAXK]; u16 q[MAXN]; int n = 0, h = 0; for (int w = 0; w < K; w++) left[w] = s[w]; for (int w = 0; w < K; w++) if (left[w]) { q[n++] = 24 * w + __builtin_ctz(left[w]); left[w] &= left[w] - 1; break; }
   while (h < n) { const int g = q[h++]; const u32 *A = ADJ + g * K, *C = X ? X + g * K : 0; const u32 side = X && !(in[g / 24] >> g % 24 & 1) ? ~0u : 0; for (int w = 0; w < K; w++) { u32 x = left[w] & (X ? (A[w] & (in[w] ^ side)) | C[w] : A[w]); left[w] &= ~x; while (x) { q[n++] = 24 * w + __builtin_ctz(x); x &= x - 1; } } } return n == N;
 }
-// what the engine lets the layer p do in this shape: bits 0..2 = 1, 2, 3 quarter turns (no cell in the way)
-static int may(const u32 *s, int p) { const u32 *in = IN + p * K; int r = 0; for (int q = 1; q < 4; q++) { int ok = 1; for (int i = 0; i < XN[p][q] && ok; i++) ok = whole(s, in, XA[p][q][i]); if (!ok) continue; u32 o[MAXK]; turn(s, p, q, o); if (!hits(o, OFF) && !whole(o, 0, 0)) continue; r |= 1 << (q - 1); } return r; }
-// the same when the layer may stop on the way (a half turn that passes only as two quarter turns): D[j] = may() after j quarter turns.  -> bits 1..3
+// what the engine lets the layer p do (no cell in the way), im[j] = the shape after j quarter turns: D[j] bits 0..2 = it can make 1, 2, 3 quarter turns from there.  The way back passes the same angles, so every quarter of the circle is
+// tested once; on: the shape is in one piece, end: a turn may end there
+static void may(u32 im[4][MAXK], int p, u8 *D) {
+  const u32 *in = IN + p * K; int on = 0, end = 0, way = 0; for (int j = 0; j < 4; j++) { if (whole(im[j], 0, 0)) on |= 17 << j; if (on >> j & 1 || hits(im[j], OFF)) end |= 17 << j; }
+  for (int j = 0; j < 4; j++) if ((end >> j & 3) == 3) { int ok = 1; for (int i = 0; i < XN[p] && ok; i++) ok = whole(im[j], in, XA[p][i]); if (ok) way |= 17 << j; }
+  for (int j = 0; j < 4; j++) D[j] = (way >> j & 1) | ((way >> j & 3) == 3 && on >> ((j + 1) & 3) & 1) << 1 | (way >> (j + 3) & 1) << 2;
+}
+// the same when the layer may stop on the way (the other way round, or a half turn that passes only as two quarter turns).  -> bits 1..3
 static int reach4(const u8 *D, int from) { int seen = 1 << from, more = 1; while (more) { more = 0; for (int x = 0; x < 4; x++) if (seen >> x & 1) for (int q = 1; q < 4; q++) if (D[x] >> (q - 1) & 1 && !(seen >> ((x + q) & 3) & 1)) { seen |= 1 << ((x + q) & 3); more = 1; } } return seen; }
 INL int stuck(const u32 *s, int p) { return hits(s, CUT + p * K) || !hits(s, IN + p * K); }
-static int turns(const u32 *s, int p, u32 im[3][MAXK]) {          // which quarter turns the layer can make, im: the shapes
-  u8 D[4]; for (int q = 1; q < 4; q++) turn(s, p, q, im[q - 1]); D[0] = may(s, p); if (!D[0]) return 0; if (D[0] == 7) return 14; for (int q = 1; q < 4; q++) D[q] = may(im[q - 1], p); return reach4(D, 0) & 14; }
+static int turns(u32 im[4][MAXK], int p) {          // which quarter turns the layer can make
+  u8 D[4]; may(im, p, D); return reach4(D, 0) & 14; }
 // ---- table: key of a shape -> distance to the box + 1
 typedef struct { u32 *a, *b; u8 *d; u32 m, n; } Tab;
 static void tabInit(Tab *T, int lg) { const u32 n = 1u << lg; T->a = alloc(n * 4); T->b = alloc(n * 4); T->d = alloc(n); T->m = n - 1; T->n = 0; }
@@ -132,7 +141,7 @@ EX int near(int most) {          // the table backwards from the box, level by l
   if (!T.m) { tabInit(&T, 12); memcpy(push(&FR), HOME, K * 4); tabPut(&T, keyOf(HOME), 1); DEEP = 0; FULL = 0; }
   while (!FULL && T.n < (u32)most) { List nx = { 0, 0, 0 }; const int d = DEEP + 1; if (d > 200) break;
     for (int e = 0; e < FR.n; e++) { u32 s[MAXK]; memcpy(s, FR.s + e * K, K * 4); for (int p = 0; p < NP; p++) { if (stuck(s, p)) continue; u32 im[4][MAXK]; Key k[4]; int fresh = 0; memcpy(im[0], s, K * 4); for (int q = 1; q < 4; q++) { turn(s, p, q, im[q]); k[q] = keyOf(im[q]); if (!T.d[tabAt(&T, k[q])]) fresh |= 1 << q; }
-        if (!fresh) continue; u8 D[4]; for (int q = 0; q < 4; q++) D[q] = may(im[q], p); for (int q = 1; q < 4; q++) if (fresh >> q & 1 && !T.d[tabAt(&T, k[q])] && reach4(D, q) & 1) { tabPut(&T, k[q], d + 1); memcpy(push(&nx), im[q], K * 4); } } }
+        if (!fresh) continue; u8 D[4]; may(im, p, D); for (int q = 1; q < 4; q++) if (fresh >> q & 1 && !T.d[tabAt(&T, k[q])] && reach4(D, q) & 1) { tabPut(&T, k[q], d + 1); memcpy(push(&nx), im[q], K * 4); } } }
     FR = nx; if (!nx.n) FULL = 1; else DEEP = d; }
   return T.n;
 }
@@ -153,8 +162,7 @@ EX int guide(void) {
 }
 INL int value(const u32 *s, int *low) { int v = 0, m = 0; for (int w = 0; w < K; w++) { const int d = PD[w][numOf(s[w], PN[w])] - 1; v += d; if (d > m) m = d; } *low = m; return v; }
 static int can(const u32 *s, int p, int q) {          // can the layer make q quarter turns, also with stops on the way
-  const u32 *in = IN + p * K; int ok = 1; for (int i = 0; i < XN[p][q] && ok; i++) ok = whole(s, in, XA[p][q][i]); if (ok) { u32 o[MAXK]; turn(s, p, q, o); if (hits(o, OFF) || whole(o, 0, 0)) return 1; }
-  u8 D[4]; u32 im[MAXK]; for (int j = 0; j < 4; j++) { turn(s, p, j, im); D[j] = may(im, p); if (!j && !D[0]) return 0; } return reach4(D, 0) >> q & 1; }
+  u32 im[4][MAXK]; u8 D[4]; for (int j = 0; j < 4; j++) turn(s, p, j, im[j]); may(im, p, D); return reach4(D, 0) >> q & 1; }
 // ---- the state in cells() (rotation of every cell): all shapes are looked at, level by level, until no way of at most `longer` turns more than the shortest one can be left out.  width: at most so many shapes a level, those with the
 // smallest sum first (0: all of them, `most` in all).  What is learnt about distances is kept for ways().   -> turns of the shortest way found, -1: there is none, -2: none found, too many shapes
 typedef struct { i32 e; u8 m, low; u16 v; } Raw;
@@ -182,17 +190,17 @@ static void looks(void) {          // a random number pair for every cell in eve
   LOOK = alloc(N * 24 * 8); for (int i = 0; i < N; i++) for (int r = 0; r < 24; r++) { u32 pat = 0; for (int d = 0; d < 6; d++) if (HK[i] >> d & 1) { i8 o[3]; ap(ROT[r], DV[d], o); u32 w = d + 1; for (int k = dirOf(o); k; k--) w *= 7; pat += w; } i8 o[3]; ap(ROT[r], HP[i], o); u32 x = ((o[0] + 8) | (o[1] + 8) << 4 | (o[2] + 8) << 8) * 131071u + pat; LOOK[2 * (24 * i + r)] = rnd32(&x); LOOK[2 * (24 * i + r) + 1] = rnd32(&x); } }
 static Key lookOf(const u8 *r) { Key k = { 0, 0 }; for (int i = 0; i < N; i++) { const u32 *z = LOOK + 2 * (24 * i + r[i]); k.a += z[0]; k.b += z[1]; } return k; }
 static int go(const u8 *r, const u32 *s, int prev, int k) {
-  const int rem = WAYN - k; for (int p = 0; p < NP; p++) { if (p == prev || stuck(s, p)) continue; u32 im[3][MAXK]; int want = 0; for (int q = 1; q < 4; q++) { turn(s, p, q, im[q - 1]); const int d = dist(keyOf(im[q - 1])); if (d && (rem == 1 ? d == 1 : d > 1 && d <= rem)) want |= 1 << q; } if (!want) continue; want &= turns(s, p, im);
+  const int rem = WAYN - k; for (int p = 0; p < NP; p++) { if (p == prev || stuck(s, p)) continue; u32 im[4][MAXK]; int want = 0; memcpy(im[0], s, K * 4); for (int q = 1; q < 4; q++) { turn(s, p, q, im[q]); const int d = dist(keyOf(im[q])); if (d && (rem == 1 ? d == 1 : d > 1 && d <= rem)) want |= 1 << q; } if (!want) continue; want &= turns(im, p);
     for (int q = 1; q < 4; q++) if (want >> q & 1) { u8 r2[MAXN]; spin(r, p, q, r2); PATHB[k] = p << 2 | q; Key h = lookOf(r2); WORK++;
         if (rem == 1) { if (mapAdd(&ENDS, h, 1)) continue; const int sz = WAYN + N; if ((NRES + 1) * sz > CRES) { u8 *g = alloc(CRES * 2 + sz * 64); memcpy(g, RES, NRES * sz); RES = g; CRES = CRES * 2 + sz * 64; } u8 *o = RES + NRES++ * sz; for (int i = 0; i < WAYN; i++) o[i] = PATHB[i]; for (int i = 0; i < N; i++) o[WAYN + i] = r2[i]; if (NRES >= MOSTN) return 1; continue; }
-        h.a += rem * 0x9E3779B1u; if (mapAdd(&SEEN, h, 1)) continue; if (go(r2, im[q - 1], p, k + 1)) return 1; } } return 0;
+        h.a += rem * 0x9E3779B1u; if (mapAdd(&SEEN, h, 1)) continue; if (go(r2, im[q], p, k + 1)) return 1; } } return 0;
 }
 EX int ways(int n, int most, int fresh) { if (fresh || !ENDS.m) mapInit(&ENDS, 10); mapInit(&SEEN, 12); NRES = 0; CRES = 0; RES = 0; WAYN = n; MOSTN = most; WORK = 0; shapeOf(R0, S0); if (n > 250) return 0; if (!n) { int home = 1; for (int w = 0; w < K; w++) if (S0[w] != HOME[w]) home = 0; if (!home) return 0; mapAdd(&ENDS, lookOf(R0), 1); RES = alloc(N); memcpy(RES, R0, N); return NRES = 1; } go(R0, S0, -1, 0); return NRES; }
 EX u8 *result(void) { return RES; }
 // way i of the last ways() as the engine plays it: a turn that passes only with a stop on the way is made in parts.  Bytes plane * 4 + quarter turns in played(), -> how many
 static u8 PLAY[1024]; EX u8 *played(void) { return PLAY; }
 EX int play(int i) {
-  const u8 *o = RES + i * (WAYN + N); int n = 0; u32 s[MAXK]; for (int w = 0; w < K; w++) s[w] = S0[w]; for (int k = 0; k < WAYN; k++) { const int p = o[k] >> 2, q = o[k] & 3; u32 im[4][MAXK]; u8 D[4]; i8 up[4] = { -1, -1, -1, -1 }, by[4]; for (int j = 0; j < 4; j++) { turn(s, p, j, im[j]); D[j] = may(im[j], p); }
+  const u8 *o = RES + i * (WAYN + N); int n = 0; u32 s[MAXK]; for (int w = 0; w < K; w++) s[w] = S0[w]; for (int k = 0; k < WAYN; k++) { const int p = o[k] >> 2, q = o[k] & 3; u32 im[4][MAXK]; u8 D[4]; i8 up[4] = { -1, -1, -1, -1 }, by[4]; for (int j = 0; j < 4; j++) turn(s, p, j, im[j]); may(im, p, D);
     int f[4], h = 0, m = 1; f[0] = 0; up[0] = 0; while (h < m) { const int x = f[h++]; for (int j = 1; j < 4; j++) { const int y = (x + j) & 3; if (D[x] >> (j - 1) & 1 && up[y] < 0) { up[y] = x; by[y] = j; f[m++] = y; } } } if (up[q] < 0) return 0;
     u8 c[4]; int l = 0; for (int y = q; y; y = up[y]) c[l++] = by[y]; while (l--) PLAY[n++] = p << 2 | c[l]; for (int w = 0; w < K; w++) s[w] = im[q][w]; } return n;
 }
@@ -204,7 +212,7 @@ static void clearG(void) { if (!GI) { GI = alloc(GCAP * 8); GK = alloc(GCAP * 16
 static int shapeNo(const u32 *s) { u32 a = 0, b = 0; const u32 *t = ZT; for (int w = 0; w < K; w++, t += 1536) { const u32 x = s[w], *t0 = t + 2 * (x & 255), *t1 = t + 512 + 2 * (x >> 8 & 255), *t2 = t + 1024 + 2 * (x >> 16); a += t0[0] + t1[0] + t2[0]; b += t0[1] + t1[1] + t2[1]; }
   u32 i = (b ^ (b >> 15)) & (GCAP * 2 - 1); while (GI[i] && (GK[2 * i] != a || GK[2 * i + 1] != b)) i = (i + 1) & (GCAP * 2 - 1); if (GI[i]) return GI[i] - 1; GK[2 * i] = a; GK[2 * i + 1] = b; const int e = GN++; GI[i] = e + 1; memcpy(GS + e * K, s, K * 4); GD[e] = dist(keyOf(s)); for (int p = 0; p < NP; p++) GT[(e * NP + p) * 4] = -1; return e; }
 static const i32 *edges(int e, int p) {
-  i32 *t = GT + (e * NP + p) * 4; if (t[0] >= 0) return t; const u32 *s = GS + e * K; int m = 0; if (!stuck(s, p)) { u32 im[4][MAXK]; u8 D[4]; for (int q = 0; q < 4; q++) { turn(s, p, q, im[q]); D[q] = may(im[q], p); } m = reach4(D, 0) & 14; for (int q = 1; q < 4; q++) { if (reach4(D, q) & 1) m |= 16 << q; if ((m | m >> 4) >> q & 1) t[q] = shapeNo(im[q]); } } t[0] = m; return t; }
+  i32 *t = GT + (e * NP + p) * 4; if (t[0] >= 0) return t; const u32 *s = GS + e * K; int m = 0; if (!stuck(s, p)) { u32 im[4][MAXK]; u8 D[4]; for (int q = 0; q < 4; q++) turn(s, p, q, im[q]); may(im, p, D); m = reach4(D, 0) & 14; for (int q = 1; q < 4; q++) { if (reach4(D, q) & 1) m |= 16 << q; if ((m | m >> 4) >> q & 1) t[q] = shapeNo(im[q]); } } t[0] = m; return t; }
 INL int stateNo(const u8 *r) { u32 s[MAXK]; if (!GI || GN > GCAP - 64) clearG(); shapeOf(r, s); return shapeNo(s); }
 // HM: every state within HB turns of the solved puzzle, made backwards and kept.  Value: 1 << 16 | turns << 8 | the first turn of the way home
 static Map HM; static u8 *HF; static int HFN, HB, HP1;

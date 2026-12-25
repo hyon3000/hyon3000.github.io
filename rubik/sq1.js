@@ -384,12 +384,13 @@
     });
     return best;
   }
+  cv.addEventListener('contextmenu', function (e) { e.preventDefault(); });
   cv.addEventListener('pointerdown', function (e) {
     if (e.isPrimary === false) return;          // (a second finger must not take over the drag of the first one)
     const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
     for (const b of btns) if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) { b.act(); return; }
     try { cv.setPointerCapture(e.pointerId); } catch (z) {}
-    const f = G.mode === 'solved' ? null : hitFace(x, y);
+    const f = (e.pointerType === 'mouse' && e.button === 2) || G.mode === 'solved' ? null : hitFace(x, y);          // (the right button turns the view, on a piece too)
     if (f) { if (f.pick.m === undefined) G.sel = f.pick.l; V.piece = { pk: f.pick, P: f.wc, nw: f.nw, x0: x, y0: y }; V.drag = null; }
     else { V.piece = null; V.drag = { x: e.clientX, y: e.clientY }; }
   });

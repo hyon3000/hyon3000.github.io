@@ -338,25 +338,30 @@ static int ffMid(const Plane *pl, double a) {
   int nf = 0, nc = 0;
   for (int i = 0; i < N; i++) for (int j = i + 1; j < N; j++) {
     double di[3]; for (int d = 0; d < 3; d++) di[d] = fabs(FFCEN[3 * i + d] - FFCEN[3 * j + d]);
+    const int slide = FFIN[i] != FFIN[j];          /* across the plane of the layer: any two cells that can meet on the way */
     for (int d = 0; d < 3; d++) {
-      if (fabs(di[d] - 2 * sc) > TOL || di[(d + 1) % 3] > 2 * sc - TOL || di[(d + 2) % 3] > 2 * sc - TOL) continue;
+      if (fabs(di[d] - 2 * sc) > TOL || (slide ? d != k : di[(d + 1) % 3] > 2 * sc - TOL || di[(d + 2) % 3] > 2 * sc - TOL)) continue;
       int sg = FFCEN[3 * j + d] > FFCEN[3 * i + d] ? 0 : 1;
       if (FFKIND[6 * i + 2 * d + sg] || FFKIND[6 * j + 2 * d + (sg ^ 1)]) continue;
-      if (FFIN[i] == FFIN[j]) { FFFIX[2 * nf] = i; FFFIX[2 * nf + 1] = j; nf++; }
-      else if (d == k) { FFCROSS[2 * nc] = FFIN[i] ? i : j; FFCROSS[2 * nc + 1] = FFIN[i] ? j : i; nc++; }
+      if (slide) { FFCROSS[2 * nc] = FFIN[i] ? i : j; FFCROSS[2 * nc + 1] = FFIN[i] ? j : i; nc++; }
+      else { FFFIX[2 * nf] = i; FFFIX[2 * nf + 1] = j; nf++; }
     }
   }
+  int left0 = N; for (int i = 0; i < N; i++) PAR[i] = i;
+  for (int e = 0; e < nf; e++) { int x = findp(PAR, FFFIX[2 * e]), y = findp(PAR, FFFIX[2 * e + 1]); if (x != y) { PAR[x] = y; left0--; } }
+  memcpy(FFSTACK, PAR, N * 4);
   double st = ceil(fabs(a) / (15 * PI / 180) - 1e-9); int steps = st > 2 ? (int)st : 2;
   for (int s = 1; s < steps; s++) {
-    double th = sa * a * s / steps; for (int i = 0; i < N; i++) PAR[i] = i;
-    for (int e = 0; e < nf; e++) { int x = findp(PAR, FFFIX[2 * e]); int y = findp(PAR, FFFIX[2 * e + 1]); PAR[x] = y; }
-    double c = js_cos(th), sn = js_sin(th);
-    for (int e = 0; e < nc; e++) {
-      int i = FFCROSS[2 * e], j = FFCROSS[2 * e + 1]; const double *ci = FFCEN + 3 * i, *cj = FFCEN + 3 * j; double x = ci[u] - C[u], y = ci[v] - C[v], A[8], B[8];
-      sqPoly(C[u] + c * x - sn * y, C[v] + sn * x + c * y, sc, th, A); sqPoly(cj[u], cj[v], sc, 0, B);
-      if (overlapArea(A, 4, B, 4) > 1e-6 * sc * sc) { int p = findp(PAR, i); int q = findp(PAR, j); PAR[p] = q; }
+    double th = sa * a * s / steps, c = js_cos(th), sn = js_sin(th); int left = left0; memcpy(PAR, FFSTACK, N * 4);
+    for (int e = 0; e < nc && left > 1; e++) {
+      int i = FFCROSS[2 * e], j = FFCROSS[2 * e + 1]; const double *ci = FFCEN + 3 * i, *cj = FFCEN + 3 * j;
+      double x = ci[u] - C[u], y = ci[v] - C[v], px = C[u] + c * x - sn * y, py = C[v] + sn * x + c * y, dx = px - cj[u], dy = py - cj[v], A[8], B[8];
+      if (dx * dx + dy * dy > 8 * sc * sc) continue;
+      int p = findp(PAR, i), q = findp(PAR, j); if (p == q) continue;
+      sqPoly(px, py, sc, th, A); sqPoly(cj[u], cj[v], sc, 0, B);
+      if (overlapArea(A, 4, B, 4) > 1e-6 * sc * sc) { PAR[p] = q; left--; }
     }
-    int r = findp(PAR, 0); for (int i = 1; i < N; i++) if (findp(PAR, i) != r) return 1;
+    if (left > 1) return 1;
   }
   return 0;
 }
